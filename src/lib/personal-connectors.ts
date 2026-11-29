@@ -14,7 +14,15 @@ type Input = Record<string,unknown>;
 type App = {clientId:string;clientSecret:string};
 type Token = {accessToken:string;refreshToken?:string;expiresAt?:number;resource?:string;connectionId:string};
 type Settings = {app?:string;token?:string;flow?:string};
-type Proposal = {id:string;taskId:string;taskVersion:number;title:string;start:string;end:string;connectionId:string;expiresAt:number};
+type WorkSource = {label:string;contact:string};
+type Proposal = {id:string;taskId:string;taskVersion:number;title:string;start:string;end:string;connectionId:string;expiresAt:number;
+  projectId?:string;source?:WorkSource};
+type Receipt = {eventId:string;confirmedAt:string;via:'created'|'found';link?:string};
+type FailureCode = 'cancelled'|'permission'|'not-created'|'rejected'|'unreachable'|'unconfirmed'|'account-changed'|'dismissed';
+// applied는 2026-11-24 계약(등록 완료)이다. state·receipt·failure는 같은 문서에 더한 값이며 예전 문서는 applied만으로 등록 완료로 읽는다.
+type Approval = {proposal:Proposal;applied?:boolean;state?:'registered'|'uncertain'|'failed';createdAt?:string;approvedAt?:string;
+  attempts?:number;receipt?:Receipt;failure?:{at:string;code:FailureCode}};
+export type CalendarApprovalState = 'proposed'|'expired'|'registered'|'uncertain'|'failed';
 const doc = "workspace='live' AND kind=$1 AND id=$2 AND data->>'ownerId'=$3";
 const headers = {'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'};
 const callbackPath = '/api/personal/connectors/oauth';
@@ -23,6 +31,7 @@ const enc = encodeURIComponent;
 export const connectorCallback = () => marketOrigin()+callbackPath;
 const integrationKind = 'personal-connectors';
 const approvalKind = 'personal-calendar-approval';
+const sourceKind = 'personal-work-source';
 const googleScopes = {
   calendar:['https://www.googleapis.com/auth/calendar.freebusy','https://www.googleapis.com/auth/calendar.events.owned'],
   gmail:['https://www.googleapis.com/auth/gmail.readonly'],
@@ -235,6 +244,14 @@ function calendarDay(input:unknown) {
   return input;
 }
 
+function taskDay(input:unknown) {
+  if(typeof input!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(input)) throw new MarketError('기한 날짜를 확인해 주세요.');
+  const value=new Date(input+'T12:00:00+09:00');
+  if(!Number.isFinite(+value)||seoulDay(+value)!==input) throw new MarketError('유효한 기한 날짜를 선택해 주세요.');
+  if(input<seoulDay(Date.now())||input>seoulDay(Date.now()+366*86400_000)) throw new MarketError('기한은 오늘부터 1년 이내로 선택해 주세요.');
+  return input;
+}
+
 async function busy(token:string,timeMin:string,timeMax:string) {
   const response=await providerJSON<{calendars?:Record<string,{errors?:unknown[];busy?:{start:string;end:string}[]}>}>(
     calendarRoot+'freeBusy',token,post({timeMin,timeMax,items:[{id:'primary'}]}));
@@ -247,11 +264,74 @@ const validId=(id:unknown):id is string=>typeof id==='string'&&uuidPattern.test(
 const overlaps = (items:{start:string;end:string}[],start:number,end:number) =>
   items.some(item=> Date.parse(item.start)<end&&Date.parse(item.end)>start);
 
+// 메일에서 만든 할 일의 연락·출처. 메일 본문·지시문은 저장하지 않으며 사용자가 확인·편집한 짧은 표시 문구만 보관한다.
+async function workSource(owner:string,taskId:string):Promise<WorkSource|undefined> {
+  const saved=await document<WorkSource>(owner,taskId,sourceKind);
+  return saved?{label:String(saved.label??'').slice(0,200),contact:String(saved.contact??'').slice(0,200)}:undefined;
+}
+
+function approvalState(row:Approval,now=Date.now()):CalendarApprovalState {
+  if(row.applied||row.state==='registered') return 'registered';
+  if(row.state==='uncertain'||row.state==='failed') return row.state;
+  return row.proposal.expiresAt<now||Date.parse(row.proposal.start)<=now?'expired':'proposed';
+}
+
+const failureText:Record<FailureCode,string>={
+  cancelled:'Google Calendar에서 이 일정이 삭제된 상태입니다. 등록 완료로 처리하지 않았습니다. 새 일정 제안을 만들어 주세요.',
+  permission:'Google Calendar 접근 권한을 확인하지 못해 등록하지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
+  'not-created':'Google Calendar에 등록되지 않은 것을 확인했습니다. 등록 완료로 처리하지 않았습니다.',
+  rejected:'Google Calendar가 요청을 받지 않아 등록하지 않았습니다. 새 일정 제안을 만들어 주세요.',
+  unreachable:'Google Calendar에 연결하지 못해 등록하지 않았습니다. 잠시 후 다시 시도해 주세요.',
+  unconfirmed:'Google Calendar 등록 여부를 확인하지 못했습니다. 등록 완료로 처리하지 않았습니다. ‘등록 여부 다시 확인’으로 같은 일정을 다시 조회해 주세요.',
+  'account-changed':'Google 연결이 바뀌어 처음 등록을 요청한 캘린더인지 확인하지 못했습니다. 지금 연결된 캘린더에는 이 일정이 없습니다. 처음 쓰던 Google 계정으로 다시 연결해 확인하거나, 그 캘린더에 일정이 없음을 직접 확인한 뒤 ‘등록 안 됨으로 정리’를 눌러 주세요.',
+  dismissed:'사용자가 Google Calendar에 등록되지 않은 것을 확인해 정리했습니다. 새 일정을 제안할 수 있습니다.',
+};
+// 같은 제안으로 다시 시도할 수 있는 실패. 재시도도 같은 이벤트 ID를 먼저 조회하므로 일정이 두 번 생기지 않는다.
+const retryableFailure=(code:FailureCode)=>code==='permission'||code==='not-created'||code==='unreachable'||code==='unconfirmed';
+
+function publicApproval(id:string,row:Approval,now=Date.now()) {
+  const state=approvalState(row,now), plan=row.proposal;
+  const code=state==='failed'||state==='uncertain'?row.failure?.code??'unconfirmed':null;
+  return {id,taskId:plan.taskId,projectId:plan.projectId??null,title:plan.title,start:plan.start,end:plan.end,state,
+    source:plan.source??null,createdAt:row.createdAt??null,approvedAt:row.approvedAt??null,
+    receipt:state==='registered'?{confirmedAt:row.receipt?.confirmedAt??null,via:row.receipt?.via??null,link:row.receipt?.link??null}:null,
+    failure:code?{code,message:failureText[code],at:row.failure?.at??null,
+      retryable:retryableFailure(code)&&plan.expiresAt>=now&&Date.parse(plan.start)>now||state==='uncertain'}:null};
+}
+export type CalendarApproval = ReturnType<typeof publicApproval>;
+
+// 본인 계정의 일정 제안·승인·등록·실패 기록. 주간 리뷰는 프로젝트와 주(한국 시간)를 넘겨 그 범위만 읽는다.
+export async function calendarApprovals(owner:string,filter:{projectId?:string;from?:string;until?:string;limit?:number}={}) {
+  const {rows}=await pool().query<{id:string;data:Approval}>(
+    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 ORDER BY updated DESC,id LIMIT 200",
+    [approvalKind,owner]);
+  const inWindow=(value?:string|null)=>{
+    if(!value||!Number.isFinite(Date.parse(value))) return false;
+    const day=seoulDay(Date.parse(value));
+    return day>=filter.from!&&day<=filter.until!;
+  };
+  return rows.filter(({data})=>data?.proposal&&(!filter.projectId||data.proposal.projectId===filter.projectId)&&
+    (!filter.from||!filter.until||inWindow(data.proposal.start)||inWindow(data.createdAt)||inWindow(data.approvedAt)))
+    .slice(0,filter.limit??50).map(({id,data})=>publicApproval(id.slice(owner.length+1),data));
+}
+
+// 등록 여부를 모르는 이전 승인이 남아 있으면 같은 할 일로 새 제안을 만들지 않는다. 연결(connectionId)이 바뀌어도 owner+할 일 기준으로 막는다.
+// 등록 완료·실패로 닫힌 승인은 막지 않는다(정상적인 일정 재계획).
+type Queryable = {query:(text:string,values?:unknown[])=>Promise<{rows:unknown[]}>};
+async function assertNoOpenApproval(db:Queryable,owner:string,taskId:string,except?:string) {
+  const open=await db.query(
+    "SELECT 1 FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 "+
+    "AND data->>'state'='uncertain' AND data->'proposal'->>'taskId'=$3 AND id<>$4 LIMIT 1",
+    [approvalKind,owner,taskId,owner+':'+(except??'')]);
+  if(open.rows.length) throw new MarketError('이 할 일의 이전 일정 등록 결과를 먼저 확인해 주세요. 일정 등록 내역에서 ‘등록 여부 다시 확인’을 누르세요.',409);
+}
+
 async function propose(owner:string,token:Token,input:Input) {
   const day=calendarDay(input.date), workspace=personalWorkspace(owner);
   const all=await workspace.list();
   const task=all.find(item=>item.id===input.taskId&&item.kind==='task'&&!item.done);
   if(!task) throw new MarketError('미완료 할 일을 선택해 주세요.');
+  await assertNoOpenApproval(pool(),owner,task.id);
   const from=Date.parse(day+'T09:00:00+09:00'),until=Date.parse(day+'T18:00:00+09:00'),slot=30*60_000;
   const occupied=await busy(token.accessToken,new Date(from).toISOString(),new Date(until).toISOString());
   for(const item of all) {
@@ -262,14 +342,82 @@ async function propose(owner:string,token:Token,input:Input) {
       occupied.push({start:start.toISOString(),end:new Date(+start+slot).toISOString()});
     }
   }
+  const source=await workSource(owner,task.id);
   for(let time=from;time+slot<=until;time+=slot) {
     if(time<Date.now()||overlaps(occupied,time,time+slot)) continue;
     const proposal:Proposal={id:randomUUID(),taskId:task.id,taskVersion:task.version,title:task.title,start:new Date(time).toISOString(),
-      end:new Date(time+slot).toISOString(),connectionId:token.connectionId,expiresAt:Date.now()+900_000};
-    await put(owner,proposal.id,{proposal},[],approvalKind);
-    return {proposal:{id:proposal.id,title:proposal.title,start:proposal.start,end:proposal.end}};
+      end:new Date(time+slot).toISOString(),connectionId:token.connectionId,expiresAt:Date.now()+900_000,
+      ...(task.projectId?{projectId:task.projectId}:{}),...(source?{source}:{})};
+    // 승인과 같은 owner 잠금 안에서 다시 확인하고 저장한다. 진행 중인 승인이 끝나 상태를 남기기 전에 새 제안이 끼어들지 못한다.
+    const client=await pool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['connector-calendar:'+owner]);
+      await assertNoOpenApproval(client,owner,task.id);
+      await client.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3)",
+        [approvalKind,owner+':'+proposal.id,JSON.stringify({proposal,createdAt:new Date().toISOString(),ownerId:owner})]);
+      await client.query('COMMIT');
+    } catch(error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {client.release();}
+    return {proposal:{id:proposal.id,title:proposal.title,start:proposal.start,end:proposal.end,expiresAt:proposal.expiresAt,source:source??null}};
   }
   throw new MarketError('선택한 날 오전 9시부터 오후 6시 사이에 빈 30분이 없습니다.',409);
+}
+
+type Lookup = {status:'found';link?:string}|{status:'absent'|'cancelled'|'denied'|'unknown'};
+const calendarLink=(value:unknown)=>{
+  try {
+    const url=new URL(String(value));
+    return url.protocol==='https:'&&/(^|\.)google\.com$/.test(url.hostname)&&!url.username&&!url.password&&url.href.length<=600?url.href:undefined;
+  } catch {return undefined;}
+};
+
+// 누리원이 정한 이벤트 ID로만 조회한다. 응답을 읽지 못하면 있다고도 없다고도 하지 않는다.
+async function lookupEvent(target:string,event:string,accessToken:string):Promise<Lookup> {
+  let response:Response;
+  try {response=await upstream(target+'/'+event,{headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}});}
+  catch {return {status:'unknown'};}
+  if(response.status===404||response.status===410) return {status:'absent'};
+  if(response.status===401||response.status===403) return {status:'denied'};
+  if(!response.ok) return {status:'unknown'};
+  const body=await response.json().catch(()=>null) as {id?:unknown;status?:unknown;htmlLink?:unknown}|null;
+  if(!body||body.id!==event) return {status:'unknown'};
+  return body.status==='cancelled'?{status:'cancelled'}:{status:'found',link:calendarLink(body.htmlLink)};
+}
+
+type CreateResult = {state:'registered';via:Receipt['via'];link?:string}|{state:'failed'|'uncertain';code:FailureCode};
+function settle(found:Lookup,absent:FailureCode):CreateResult {
+  if(found.status==='found') return {state:'registered',via:'found',link:found.link};
+  if(found.status==='cancelled') return {state:'failed',code:'cancelled'};
+  if(found.status==='absent') return {state:'failed',code:absent};
+  return {state:'uncertain',code:'unconfirmed'};
+}
+
+async function createEvent(target:string,event:string,accessToken:string,plan:Proposal):Promise<CreateResult> {
+  const description=['누리원에서 승인한 일정',plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:'']
+    .filter(Boolean).join('\n').slice(0,600);
+  let response:Response;
+  const verify=async()=>settle(await lookupEvent(target,event,accessToken),'not-created');
+  try {
+    response=await upstream(target+'?sendUpdates=none',{...post({id:event,summary:plan.title,description,start:{dateTime:plan.start},end:{dateTime:plan.end}}),
+      headers:{Authorization:'Bearer '+accessToken,Accept:'application/json','Content-Type':'application/json'}});
+  } catch {
+    // 요청이 Google에 닿았는지 알 수 없다. 같은 ID로 조회한 결과만 믿는다.
+    return verify();
+  }
+  if(response.status===401||response.status===403) return {state:'failed',code:'permission'};
+  if(response.status===409) {
+    // 409는 같은 ID가 이미 쓰였다는 뜻이다. 조회에서 못 찾아도 ‘등록 안 됨’으로 단정하지 않는다.
+    const found=await lookupEvent(target,event,accessToken);
+    return found.status==='absent'?{state:'uncertain',code:'unconfirmed'}:settle(found,'unconfirmed');
+  }
+  if(response.status>=400&&response.status<500) return {state:'failed',code:response.status===429?'unreachable':'rejected'};
+  if(!response.ok) return verify();
+  const body=await response.json().catch(()=>null) as {id?:unknown;status?:unknown;htmlLink?:unknown}|null;
+  if(body?.id===event&&body.status!=='cancelled') return {state:'registered',via:'created',link:calendarLink(body.htmlLink)};
+  return verify();
 }
 
 async function approve(owner:string,token:Token,input:Input) {
@@ -281,39 +429,81 @@ async function approve(owner:string,token:Token,input:Input) {
     const current=(await client.query<{data:Settings}>('SELECT data FROM nh_documents WHERE '+doc+' FOR SHARE',
       [integrationKind,owner+':calendar',owner])).rows[0]?.data;
     if(credential<Token>(current?.token).connectionId!==token.connectionId) throw connectionChanged();
-    const saved=(await client.query<{data:{proposal:Proposal;applied?:boolean}}>(
-      'SELECT data FROM nh_documents WHERE '+doc,[approvalKind,owner+':'+input.proposalId,owner])).rows[0]?.data;
+    const key=[approvalKind,owner+':'+input.proposalId,owner];
+    const saved=(await client.query<{data:Approval}>('SELECT data FROM nh_documents WHERE '+doc+' FOR UPDATE',key)).rows[0]?.data;
     const plan=saved?.proposal;
-    if(!plan||plan.connectionId!==token.connectionId) throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
-    if(!saved.applied) {
-      if(plan.expiresAt<Date.now()||Date.parse(plan.start)<=Date.now()) throw new MarketError('일정 제안이 만료됐습니다. 빈 시간을 다시 찾으세요.',409);
-      const task=(await client.query<{data:{kind:string;done:boolean;version:number;projectId?:string}}>(
-        'SELECT data FROM nh_documents WHERE '+doc+' FOR SHARE',
-        ['personal-item',owner+':'+plan.taskId,owner])).rows[0]?.data;
-      if(!task||task.kind!=='task'||task.done||task.version!==plan.taskVersion) throw new MarketError('할 일이 변경됐습니다. 일정을 다시 제안해 주세요.',409);
-      const event=hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
-      const target=calendarRoot+'calendars/primary/events';
-      const authorization={Authorization:'Bearer '+token.accessToken};
-      const existing=await upstream(target+'/'+event,{headers:authorization});
-      if(existing.status===404) {
+    if(!plan) throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
+    const prior=approvalState(saved);
+    // 연결이 바뀐 뒤에는 결과를 모르는 승인을 ‘조회만’ 허용한다. 새로 만들지 않는다.
+    const reconnected=plan.connectionId!==token.connectionId;
+    if(reconnected&&prior!=='uncertain'&&prior!=='registered') throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
+    const done=(row:Approval)=>({...publicApproval(input.proposalId as string,row),saved:approvalState(row)==='registered'});
+    // 이미 등록을 확인한 제안은 외부 호출 없이 같은 영수증을 돌려준다.
+    if(prior==='registered') {
+      await client.query('COMMIT');
+      return done(saved);
+    }
+    const event=hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
+    const target=calendarRoot+'calendars/primary/events';
+    const now=new Date().toISOString();
+    const record=async(next:Partial<Approval>)=>{
+      const row:Approval={...saved,approvedAt:saved.approvedAt??now,attempts:(saved.attempts??0)+1,...next};
+      if(next.state==='registered') delete row.failure;
+      await client.query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc,[...key,JSON.stringify({...row,ownerId:owner})]);
+      await client.query('COMMIT');
+      return done(row);
+    };
+    const fail=(state:'failed'|'uncertain',code:FailureCode)=>record({state,failure:{at:now,code}});
+    // 사용자가 직접 ‘등록 안 됨’을 확인한 경우에만 외부 호출 없이 닫는다. 결과를 모르는 승인에만 허용한다.
+    if(input.resolve==='not-created') {
+      if(prior!=='uncertain') throw new MarketError('정리할 수 있는 일정 등록 기록이 아닙니다.',409);
+      return await fail('failed','dismissed');
+    }
+    const existing=await lookupEvent(target,event,token.accessToken);
+    if(reconnected&&existing.status!=='found'&&existing.status!=='cancelled') {
+      // 지금 캘린더에 없다는 것만으로는 처음 캘린더에 없다고 볼 수 없다.
+      return await fail('uncertain',existing.status==='absent'?'account-changed':'unconfirmed');
+    }
+    let result:CreateResult;
+    if(existing.status==='found') result={state:'registered',via:'found',link:existing.link};
+    else if(existing.status==='cancelled') return await fail('failed','cancelled');
+    else if(existing.status==='denied') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','permission'));
+    else if(existing.status==='unknown') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','unreachable'));
+    else {
+      // 여기부터는 같은 ID의 일정이 Google에 없다는 것을 확인한 상태다.
+      let task:{kind:string;done:boolean;version:number;projectId?:string}|undefined;
+      try {
+        if(plan.expiresAt<Date.now()||Date.parse(plan.start)<=Date.now()) throw new MarketError('일정 제안이 만료됐습니다. 빈 시간을 다시 찾으세요.',409);
+        task=(await client.query<{data:{kind:string;done:boolean;version:number;projectId?:string}}>(
+          'SELECT data FROM nh_documents WHERE '+doc+' FOR SHARE',['personal-item',owner+':'+plan.taskId,owner])).rows[0]?.data;
+        if(!task||task.kind!=='task'||task.done||task.version!==plan.taskVersion) throw new MarketError('할 일이 변경됐습니다. 일정을 다시 제안해 주세요.',409);
+        // 같은 할 일의 다른 승인이 결과 불명이거나, 이 제안을 만든 뒤 다른 제안이 이미 등록됐으면 새로 만들지 않는다.
+        await assertNoOpenApproval(client,owner,plan.taskId,input.proposalId as string);
+        const newer=await client.query(
+          "SELECT 1 FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND id<>$3 "+
+          "AND data->'proposal'->>'taskId'=$4 AND (data->>'applied'='true' OR data->>'state'='registered') AND data->>'approvedAt'>=$5 LIMIT 1",
+          [approvalKind,owner,owner+':'+input.proposalId,plan.taskId,saved.createdAt??'']);
+        if(newer.rows.length) throw new MarketError('이 할 일은 다른 제안으로 이미 일정이 등록됐습니다. 다시 계획하려면 새로 제안해 주세요.',409);
         if(overlaps(await busy(token.accessToken,plan.start,plan.end),Date.parse(plan.start),Date.parse(plan.end))) {
           throw new MarketError('해당 시간이 이미 사용 중입니다. 다시 제안해 주세요.',409);
         }
-        await providerJSON(target+'?sendUpdates=none',token.accessToken,post({id:event,summary:plan.title,
-          start:{dateTime:plan.start},end:{dateTime:plan.end}}));
-      } else if(!existing.ok) throw new MarketError('Google Calendar 연결 상태를 확인해 주세요.',412);
-      const stamp = new Date(plan.start);
-      const localTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
-      const now=new Date().toISOString();
-      const schedule={ownerId:owner,kind:'schedule',title:plan.title,detail:'Google Calendar에서 승인해 등록한 일정',
-        dueOn:seoulDay(+stamp),dueTime:localTime,done:false,projectId:task.projectId,createdAt:now,updatedAt:now,version:1};
-      await client.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
-        [owner+':'+stableId('linked-calendar:'+event),JSON.stringify(schedule)]);
-      await client.query("UPDATE nh_documents SET data=jsonb_set(data,'{applied}','true'::jsonb),updated=clock_timestamp() WHERE "+doc,
-        [approvalKind,owner+':'+input.proposalId,owner]);
+      } catch(error) {
+        // 결과를 모르던 승인은 ‘등록 안 됨’으로 닫아 새 제안을 만들 수 있게 한다. 처음 승인이라면 아무것도 바꾸지 않고 사유만 알린다.
+        if(prior==='uncertain'&&error instanceof MarketError) return await fail('failed','not-created');
+        throw error;
+      }
+      result=await createEvent(target,event,token.accessToken,plan);
     }
-    await client.query('COMMIT');
-    return {saved:true};
+    if(result.state!=='registered') return await fail(result.state,result.code);
+    const stamp = new Date(plan.start);
+    const localTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
+    const detail=['Google Calendar에서 승인해 등록한 일정',plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:'']
+      .filter(Boolean).join('\n');
+    const schedule={ownerId:owner,kind:'schedule',title:plan.title,detail,
+      dueOn:seoulDay(+stamp),dueTime:localTime,done:false,projectId:plan.projectId,createdAt:now,updatedAt:now,version:1};
+    await client.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
+      [owner+':'+stableId('linked-calendar:'+event),JSON.stringify(schedule)]);
+    return await record({applied:true,state:'registered',receipt:{eventId:event,confirmedAt:now,via:result.via,...(result.link?{link:result.link}:{})}});
   } catch(error) {
     await client.query('ROLLBACK');
     throw error;
@@ -421,9 +611,24 @@ export async function changeConnector(req:NextRequest,actor:{id:string;email:str
     const message=await gmailMessage(token.accessToken,input.messageId,await inboxLabel(token.accessToken));
     const itemId=stableId('gmail-task:'+message.id);
     const workspace=personalWorkspace(owner);
-    const task=await workspace.create({kind:'task',title:message.title,detail:'Gmail 회신 · '+message.from,dueOn:null,dueTime:null,done:false},itemId)
+    const prior=await workspace.get(itemId);
+    // 같은 메일은 할 일 하나만 만든다. 이미 있으면 새 입력으로 덮어쓰지 않고 저장된 할 일과 출처를 그대로 돌려준다.
+    if(prior) return {task:prior,existing:true,source:await workSource(owner,itemId)??null};
+    // 제목·연락·기한·출처는 사용자가 화면에서 확인하고 고친 값이다. 메일 본문은 저장하지 않는다.
+    const plain=(value:unknown,label:string,max:number,fallback:string)=>
+      (value===undefined?fallback:textValue(value,label,max,true)).replace(/[\r\n\x00-\x1f\x7f]+/g,' ').trim().slice(0,max);
+    const title=plain(input.title,'제목',160,message.title)||message.title;
+    const contact=plain(input.contact,'연락처',200,message.address||message.from);
+    const label=plain(input.source,'출처',200,'Gmail · '+message.from)||'Gmail';
+    const dueOn=input.dueOn===undefined||input.dueOn===null||input.dueOn===''?null:taskDay(input.dueOn);
+    const project=input.projectId?await workbenchProject(owner,input.projectId):null;
+    const detail=[contact?'연락: '+contact:'','출처: '+label].filter(Boolean).join('\n');
+    const task=await workspace.create({kind:'task',title,detail,dueOn,dueTime:null,done:false,...(project?{projectId:project.id}:{})},itemId)
       ??await workspace.get(itemId);
-    return {task};
+    if(!task) throw new MarketError('할 일을 저장하지 못했습니다. 다시 시도해 주세요.',409);
+    await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3) ON CONFLICT DO NOTHING",
+      [sourceKind,owner+':'+itemId,JSON.stringify({ownerId:owner,kind:'gmail',messageId:message.id,label,contact,savedAt:new Date().toISOString()})]);
+    return {task,existing:false,source:await workSource(owner,itemId)??null};
   }
   if(input.action==='save-reference'&&provider==='notion') {
     const project=await workbenchProject(owner,input.projectId);

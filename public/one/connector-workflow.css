@@ -172,3 +172,12 @@
   .cw-row-actions { width: 100%; }
   .cw-row-actions > .btn { flex: 1 1 calc(50% - 6px); }
 }
+/* 메일→할 일 편집 폼과 일정 등록 영수증·내역. 긴 한국어 제목·출처는 줄바꿈하고 버튼은 44px 터치 영역을 유지한다. */
+.cw-task-editor { flex: 1 1 100%; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
+.cw-task-editor .cw-field :is(input, select) { background: var(--surface); }
+.cw-receipt strong { color: var(--teal); }
+.cw-receipt .cw-actions, .cw-callout .cw-actions { margin-top: 4px; }
+.cw-callout strong { overflow-wrap: anywhere; }
+.cw-history h4 { margin: 4px 0 2px; }
+.cw-history .cw-row-actions { align-items: center; }
+.cw-history .cw-note { margin-top: 2px; font-size: 12.5px; }

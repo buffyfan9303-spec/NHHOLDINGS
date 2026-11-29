@@ -5,7 +5,9 @@ import {personalAgenda} from '@/lib/personal-agenda';
 import {createPersonalCard,validatePersonalCard,type PersonalCardBlueprint} from '@/lib/personal-cards';
 import {integer, MarketError, textValue} from '@/lib/security';
 
-type Project = {id:string; name:string; rules:string; version:number; starter?:string};
+type Presets = {weekly?:string; content?:string; mail?:string};
+type Source = {id:string; label:string; ref:string; addedAt:string};
+type Project = {id:string; name:string; rules:string; version:number; starter?:string; updatedAt?:string; presets?:Presets; sources?:Source[]};
 const categories = ['content','seller','business','mail','drive'] as const;
 type Category = typeof categories[number];
 type Move = {id:string; title:string; version:number; day:string; time:string};
@@ -71,6 +73,101 @@ async function change<T>(owner:string, fn:(state:Workbench, client:PoolClient)=>
   } finally {
     client.release();
   }
+}
+
+// 프로젝트별 프리셋과 자료 출처. 사용자가 직접 쓰고 고치는 글이며, AI에는 권한을 바꾸지 않는 참고 자료로만 전달한다.
+export const projectPresetKinds=['weekly','content','mail'] as const;
+export type ProjectPresetKind=typeof projectPresetKinds[number];
+const presetLabels:Record<ProjectPresetKind,string>={weekly:'주간 리뷰 프리셋',content:'콘텐츠 프리셋',mail:'메일 프리셋'};
+const flat=(value:string)=>value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g,' ').trim();
+
+function presetsOf(value:unknown,current?:Presets):Presets|undefined {
+  if(value===undefined)return current;
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new MarketError('프로젝트 프리셋을 확인해 주세요.');
+  const next:Presets={};
+  for(const kind of projectPresetKinds){
+    const text=(value as Record<string,unknown>)[kind];
+    if(text===undefined||text===null||text==='')continue;
+    const saved=flat(textValue(text,presetLabels[kind],600));
+    if(saved)next[kind]=saved;
+  }
+  return Object.keys(next).length?next:undefined;
+}
+
+function sourceRef(value:unknown){
+  const text=flat(textValue(value??'','자료 위치',300,true)).replace(/\s+/g,' ');
+  if(!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)&&!/^(?:javascript|data|vbscript|file|blob):/i.test(text))return text;
+  let url:URL;
+  try{url=new URL(text);}catch{throw new MarketError('자료 주소를 확인해 주세요.');}
+  if(url.protocol!=='https:'||url.username||url.password)throw new MarketError('자료 주소는 https://로 시작하는 주소만 저장할 수 있습니다.');
+  return url.href;
+}
+
+function sourcesOf(value:unknown,current:Source[]=[]):Source[]|undefined {
+  if(value===undefined)return current.length?current:undefined;
+  if(!Array.isArray(value)||value.length>12)throw new MarketError('자료 출처는 12개까지 저장할 수 있습니다.');
+  const now=new Date().toISOString();
+  const next=value.map(row=>{
+    if(!row||typeof row!=='object'||Array.isArray(row))throw new MarketError('자료 출처를 확인해 주세요.');
+    const label=flat(textValue((row as Record<string,unknown>).label,'자료 이름',80)).replace(/\s+/g,' ');
+    if(!label)throw new MarketError('자료 이름을 확인해 주세요.');
+    const ref=sourceRef((row as Record<string,unknown>).ref);
+    // 내용이 그대로인 출처는 처음 추가한 시각을 유지한다.
+    const prior=current.find(item=>item.label===label&&item.ref===ref);
+    return prior??{id:randomUUID(),label,ref,addedAt:now};
+  });
+  return next.length?next:undefined;
+}
+
+function remember(project:Project,input:Record<string,unknown>){
+  const presets=presetsOf(input.presets,project.presets),sources=sourcesOf(input.sources,project.sources);
+  if(presets)project.presets=presets;else delete project.presets;
+  if(sources)project.sources=sources;else delete project.sources;
+  project.updatedAt=new Date().toISOString();
+}
+
+// 선택한 프리셋 종류의 사용자 문구. 없으면 null.
+export function projectPreset(project:{presets?:Presets},kind:ProjectPresetKind|null){
+  return kind&&project.presets?.[kind]||null;
+}
+
+// 본인 프로젝트 기억과 승인함만 훑는 글자 일치 검색. 임베딩·외부 호출 없이 이 계정의 작업대 문서 하나만 읽는다.
+export async function searchWorkbench(owner:string,query:unknown,projectId?:unknown) {
+  const normal=(value:unknown)=>String(value??'').normalize('NFKC').toLocaleLowerCase('ko');
+  const terms=normal(typeof query==='string'?query.slice(0,160):'').split(/\s+/).filter(Boolean).slice(0,8);
+  if(!terms.length)return {results:[]};
+  const state=await readWorkbench(owner);
+  const scoped=typeof projectId==='string'&&projectId?projectId:null;
+  const hit=(...parts:unknown[])=>{
+    const text=normal(parts.join('\n'));
+    return terms.every(term=>text.includes(term));
+  };
+  const excerpt=(value:unknown)=>{
+    const text=String(value??'').replace(/\s+/g,' ').trim();
+    const from=Math.max(0,normal(text).indexOf(terms[0])-40);
+    return (from?'…':'')+text.slice(from,from+140)+(text.length>from+140?'…':'');
+  };
+  type Result={type:'memory'|'preset'|'source'|'decision';id:string;projectId:string|null;project:string|null;title:string;excerpt:string;at:string|null;status?:string};
+  const results:Result[]=[];
+  for(const project of state.projects){
+    if(scoped&&project.id!==scoped)continue;
+    const at=project.updatedAt??null;
+    if(hit(project.name,project.rules))results.push({type:'memory',id:project.id,projectId:project.id,project:project.name,title:project.name,excerpt:excerpt(project.rules),at});
+    for(const kind of projectPresetKinds){
+      const text=project.presets?.[kind];
+      if(text&&hit(text,presetLabels[kind]))results.push({type:'preset',id:project.id+':'+kind,projectId:project.id,project:project.name,title:presetLabels[kind],excerpt:excerpt(text),at});
+    }
+    for(const source of project.sources??[]){
+      if(hit(source.label,source.ref))results.push({type:'source',id:source.id,projectId:project.id,project:project.name,title:source.label,excerpt:excerpt(source.ref),at:source.addedAt});
+    }
+  }
+  for(const row of state.decisions){
+    if(scoped&&row.projectId!==scoped)continue;
+    if(!hit(row.title,row.text,row.source,row.pack?.topic))continue;
+    results.push({type:'decision',id:row.id,projectId:row.projectId,project:state.projects.find(project=>project.id===row.projectId)?.name??null,
+      title:row.title,excerpt:excerpt(row.text),at:row.decided??row.created,status:row.status});
+  }
+  return {results:results.slice(0,30)};
 }
 
 const clock = (value:unknown) => typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -210,7 +307,7 @@ export async function updateWorkbench(owner:string,input:Record<string,unknown>)
       const existing=state.projects.find(project=>project.starter===starter);
       if(existing)return {...publicState(state),projectId:existing.id};
       if(state.projects.length>=30)throw new MarketError('프로젝트는 최대 30개까지 저장할 수 있습니다.');
-      const project={id:randomUUID(),name,rules,version:1,starter};
+      const project:Project={id:randomUUID(),name,rules,version:1,starter,updatedAt:new Date().toISOString()};
       state.projects.push(project);
       putDecision(state,{title:starterNames[starter],text:firstStep,category:starter==='personal'?'business':starter,
         projectId:project.id,projectVersion:project.version,source:'첫 업무 안내'});
@@ -237,9 +334,12 @@ export async function updateWorkbench(owner:string,input:Record<string,unknown>)
         const project=ownedProject(state,input.id);
         if (project.version!==integer(input.version,'저장 버전',1)) throw new MarketError('프로젝트를 다시 열어 최신 기억을 확인해주세요.',409);
         Object.assign(project,{name,rules,version:project.version+1});
+        remember(project,input);
       } else {
         if (state.projects.length>=30) throw new MarketError('프로젝트는 최대 30개까지 저장할 수 있습니다.');
-        state.projects.push({id:randomUUID(),name,rules,version:1});
+        const project:Project={id:randomUUID(),name,rules,version:1};
+        remember(project,input);
+        state.projects.push(project);
       }
       return publicState(state);
     });
@@ -313,6 +413,23 @@ export async function readDeliveryActivity(owner:string) {
     " AND id LIKE $1 AND data->>'ownerId'=$2 AND data->>'status' IN ('review','scheduled','sent','published','sending','publishing','cancelled')"+
     " ORDER BY CASE WHEN data->>'status'='review' THEN 0 ELSE 1 END,updated DESC,id LIMIT 30",
     [owner+':%',owner],
+  );
+  return rows;
+}
+
+// 프로젝트에 연결된 메일·SNS 초안과 발송·게시 상태. PR #81이 저장한 projectId만 따라가며 본문은 읽지 않는다.
+export async function readProjectDeliveries(owner:string,projectId:string) {
+  type Delivery = {id:string; kind:'mail'|'social'; status:string; title:string; provider:string|null;
+    accountId:string|null; link:string|null; at:string; unconfirmed:boolean};
+  const {rows}=await pool().query<Delivery>(
+    "SELECT substr(id,length($2)+2) AS id, CASE WHEN kind='personal-mail-item' THEN 'mail' ELSE 'social' END AS kind,"+
+    " data->>'status' AS status, left(COALESCE(data->>'subject',data->>'title','초안'),160) AS title,"+
+    " data->>'provider' AS provider, data->>'accountId' AS \"accountId\", left(data->>'link',600) AS link, updated::text AS at,"+
+    " (data->>'status'='review' AND CASE WHEN kind='personal-mail-item' THEN COALESCE(data->>'retryable','false')<>'true'"+
+    " ELSE COALESCE(data->>'uncertain','true')<>'false' END) AS unconfirmed"+
+    " FROM nh_documents WHERE workspace='live' AND kind IN ('personal-mail-item','personal-social-post')"+
+    " AND id LIKE $1 AND data->>'ownerId'=$2 AND data->>'projectId'=$3 ORDER BY updated DESC,id LIMIT 30",
+    [owner+':%',owner,projectId],
   );
   return rows;
 }

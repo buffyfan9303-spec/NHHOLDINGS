@@ -187,3 +187,21 @@
 .workbench-pack .workbench-list{margin-block:.25rem .5rem}
 .workbench-pack li[data-status="pending"] small{font-weight:700}
 .workbench-pack li[data-status="declined"] small,.workbench-pack li[data-status="undone"] small{font-style:italic}
+/* 주간 리뷰의 일정·콘텐츠 기록. 기존 목록 규칙을 그대로 쓰고 긴 제목·출처는 줄바꿈한다. */
+#workbench .workbench-week-flow{margin-block:.75rem 1rem}
+#workbench .workbench-week-flow h4{margin:.75rem 0 0;font-size:.875rem}
+#workbench .workbench-week-flow li :is(strong,small,p,a){min-width:0;overflow-wrap:anywhere}
+#workbench .workbench-week-flow li small{display:block}
+#workbench .workbench-week-flow li p{font-size:.875rem}
+#workbench .workbench-week-flow li[data-schedule-state=uncertain] small:first-of-type,#workbench .workbench-week-flow li[data-schedule-state=failed] small:first-of-type{color:var(--danger);font-weight:600}
+#workbench .workbench-week-flow li[data-schedule-state=registered] small:first-of-type{color:var(--teal)}
+#workbench .workbench-week-flow .workbench-week-counts{border-block:0;padding-block:0}
+#workbench .workbench-sources li :is(strong,small,a){min-width:0;overflow-wrap:anywhere}
+#workbench [data-project-presets],#workbench [data-project-sources]{min-width:0}
+#workbench [data-project-updated]{margin:0}
+#workbench .workbench-scope-list li{gap:.25rem}
+#workbench .workbench-scope-list :is(strong,p){min-width:0;overflow-wrap:anywhere}
+#workbench .workbench-scope-list p{font-size:.875rem}
+/* WebKit은 긴 프로젝트 이름만큼 select를 넓혀 화면 밖으로 밀어낸다. 열을 라벨 너비로 묶어 다른 브라우저와 같은 폭을 유지한다. */
+#workbench .workbench-week-project{grid-template-columns:minmax(0,1fr)}
+#workbench .workbench-week-project select{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}

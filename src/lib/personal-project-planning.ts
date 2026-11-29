@@ -1,10 +1,12 @@
-import {projectPerformance} from './personal-connectors';
+import {calendarApprovals,projectPerformance} from './personal-connectors';
 import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {pool} from '@/server/postgres.cjs';
 import {personalWorkspace,uuidPattern} from '@/server/personal-workspace.cjs';
 import {canRunPersonalAutomation} from '@/lib/personal-automation-access';
-import {readWorkbench} from '@/lib/personal-workbench';
+import {readProjectDeliveries,readWorkbench} from '@/lib/personal-workbench';
+import {listConnectedPersonalSocial} from '@/lib/personal-social';
+import {mailConnection} from '@/lib/personal-mail-auth';
 import {integer,MarketError,textValue} from '@/lib/security';
 
 const formatDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'});
@@ -76,10 +78,15 @@ export async function projectPlanning(owner:string,selected:unknown,week:unknown
   const window=reviewWeek(week);
   const workbench=await readWorkbench(owner);
   if(!workbench.projects.some(row=>row.id===projectId))throw missing();
-  const [items,{rows},performance]=await Promise.all([
+  const [items,{rows},performance,schedules,deliveries,social,mail]=await Promise.all([
     personalWorkspace(owner).list(),
     pool().query<{data:Rule}>("SELECT data FROM nh_documents WHERE "+ownerScope+" AND data->>'projectId'=$2 ORDER BY updated DESC,id",[owner,projectId]),
     projectPerformance(owner,projectId,window.start),
+    calendarApprovals(owner,{projectId,from:window.start,until:window.end,limit:30}),
+    readProjectDeliveries(owner,projectId),
+    // 채널 연결 상태를 읽지 못하면 연결됨으로 추정하지 않고 ‘확인 불가’(null)로 넘긴다.
+    listConnectedPersonalSocial(owner).catch(()=>null),
+    mailConnection(owner).then(row=>({connected:row.connected,paused:row.paused})).catch(()=>null),
   ]);
   const tasks=items.filter(item=>item.kind==='task'&&item.projectId===projectId);
   const display=({id,title,dueOn,version}:typeof tasks[number])=>({id,title,dueOn,version});
@@ -93,7 +100,23 @@ export async function projectPlanning(owner:string,selected:unknown,week:unknown
   const approvals=workbench.decisions.filter(row=>row.projectId===projectId&&row.status==='pending')
     .map(({id,title})=>({id,title}));
   const rules=rows.map(({data:{id,title,frequency,startOn,nextOn,active,version}})=>({id,title,frequency,startOn,nextOn,active,version}));
-  return {window,completed,unfinished,approvals,rules,performance};
+  const inWeek=(value?:string)=>{
+    if(!value||!Number.isFinite(Date.parse(value)))return false;
+    const day=today(new Date(value));
+    return day>=window.start&&day<=window.end;
+  };
+  // 같은 프로젝트의 초안 기록: 이 주에 만들었거나 처리한 제안과 아직 검토를 기다리는 제안.
+  const drafts=workbench.decisions.filter(row=>row.projectId===projectId&&(row.status==='pending'||inWeek(row.created)||inWeek(row.decided)))
+    .slice(0,30).map(({id,title,category,status,source,created,decided,cardId,pack})=>({id,title,category,status,source,created,decided:decided??null,
+      cardId:cardId??null,format:pack?.format??null}));
+  // 연결한 SNS 계정만 채널 이름을 붙인다. 연결이 끊긴 계정의 게시물은 connected:false로 내려 성공처럼 보이지 않게 한다.
+  const records=deliveries.map(row=>{
+    if(row.kind==='mail')return {...row,channel:'Gmail',connected:mail?mail.connected:null,paused:mail?mail.paused:null};
+    const account=social?.find(item=>item.id===row.accountId);
+    return {...row,channel:account?.label??null,connected:social?!!account:null,paused:account?account.paused:null};
+  });
+  return {window,completed,unfinished,approvals,rules,performance,schedules,drafts,deliveries:records,
+    channels:{mail,social:social?.map(({provider,label,paused})=>({provider,label,paused}))??null}};
 }
 
 type PlanItem={kind:'task'|'schedule';title:string;detail:string;dueOn:string|null;dueTime:string|null};
