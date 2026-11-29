@@ -16,7 +16,7 @@ type Token = {accessToken:string;refreshToken?:string;expiresAt?:number;resource
 type Settings = {app?:string;token?:string;flow?:string};
 type WorkSource = {label:string;contact:string};
 type Proposal = {id:string;taskId:string;taskVersion:number;title:string;start:string;end:string;connectionId:string;expiresAt:number;
-  projectId?:string;source?:WorkSource};
+  projectId?:string;source?:WorkSource;eventId?:string;origin?:'mail-rule'};
 type Receipt = {eventId:string;confirmedAt:string;via:'created'|'found';link?:string};
 type FailureCode = 'cancelled'|'permission'|'not-created'|'rejected'|'unreachable'|'unconfirmed'|'account-changed'|'dismissed';
 // applied는 2026-11-24 계약(등록 완료)이다. state·receipt·failure는 같은 문서에 더한 값이며 예전 문서는 applied만으로 등록 완료로 읽는다.
@@ -100,7 +100,7 @@ export async function calendarConnectionStatus(owner:string) {
   return {connected:!!(await document<Settings>(owner,'calendar'))?.token};
 }
 
-function oauthSession(req:NextRequest) {
+export function oauthSession(req:NextRequest) {
   const jwt=req.cookies.get('nh_access')?.value??'';
   try {
     if(jwt.length>20_000||!/^[-\w]+\.[-\w]+\.[-\w]+$/.test(jwt)) throw Error();
@@ -443,7 +443,8 @@ async function approve(owner:string,token:Token,input:Input) {
       await client.query('COMMIT');
       return done(saved);
     }
-    const event=hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
+    // 메일 규칙이 만든 기록은 처음 정한 결정적 이벤트 ID로 다시 조회한다.
+    const event=plan.eventId??hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
     const target=calendarRoot+'calendars/primary/events';
     const now=new Date().toISOString();
     const record=async(next:Partial<Approval>)=>{
@@ -647,4 +648,49 @@ export async function changeConnector(req:NextRequest,actor:{id:string;email:str
   if(input.action==='approve'&&provider==='calendar') return approve(owner,token,input);
   if(input.action==='deliver'&&provider==='kakao') return deliverKakao(owner,token);
   throw new MarketError('지원하는 작업을 선택해 주세요.');
+}
+// --- 받은편지함 다계정 연동(personal-mail-inbox)이 쓰는 좁은 진입점 ------------------------------------------
+// 사용자가 이미 저장한 Google 웹 앱(Gmail 연동 우선, 없으면 Calendar 연동)을 그대로 쓴다. 새 공급자·과금 설정을 만들지 않는다.
+export async function googleConnectorApp(owner:string) {
+  for(const provider of ['gmail','calendar'] as const) {
+    const settings=await document<Settings>(owner,provider);
+    if(settings?.app) return {provider,app:credential<App>(settings.app),appHash:hash(settings.app)};
+  }
+  return null;
+}
+
+export type MailRuleEvent = {key:string;eventId:string;title:string;start:string;end:string;source:WorkSource};
+export type MailRuleResult = {state:'registered'|'failed'|'uncertain'|'exists'|'no-calendar';code?:FailureCode};
+
+// 사용자가 켠 메일 규칙이 확정한 일정 하나를 기존 승인·영수증 문서(personal-calendar-approval)로 남기고 primary 캘린더에 등록한다.
+// 같은 메일은 같은 문서 ID·같은 이벤트 ID라서 cron이 겹치거나 재시도해도 한 번만 만든다. 결과를 모르면 ‘등록 완료’로 적지 않는다.
+export async function registerMailRuleEvent(owner:string,plan:MailRuleEvent):Promise<MailRuleResult> {
+  if(!/^[a-v0-9]{5,1024}$/.test(plan.eventId)) throw new MarketError('일정 ID를 확인하지 못했습니다.',500);
+  let token:Token;
+  try {token=await access(owner,'calendar');}
+  catch {return {state:'no-calendar'};}
+  const id=stableId('mail-rule:'+plan.key);
+  const now=new Date().toISOString();
+  const proposal:Proposal={id,taskId:'mail-rule:'+plan.key.slice(0,40),taskVersion:0,title:plan.title.slice(0,150),start:plan.start,end:plan.end,
+    connectionId:token.connectionId,expiresAt:Date.parse(plan.start),source:plan.source,eventId:plan.eventId,origin:'mail-rule'};
+  // 먼저 ‘결과 모름’으로 선점한다. 외부 호출 도중 멈춰도 기록은 사실(확인 전)과 맞다.
+  const claimed=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3) ON CONFLICT DO NOTHING",
+    [approvalKind,owner+':'+id,JSON.stringify({proposal,createdAt:now,approvedAt:now,attempts:1,state:'uncertain',failure:{at:now,code:'unconfirmed'},ownerId:owner})]);
+  if(claimed.rowCount!==1) return {state:'exists'};
+  const result=await createEvent(calendarRoot+'calendars/primary/events',plan.eventId,token.accessToken,proposal);
+  const row:Approval={proposal,createdAt:now,approvedAt:now,attempts:1,...(result.state==='registered'
+    ?{applied:true,state:'registered',receipt:{eventId:plan.eventId,confirmedAt:new Date().toISOString(),via:result.via,...(result.link?{link:result.link}:{})}}
+    :{state:result.state,failure:{at:new Date().toISOString(),code:result.code}})};
+  await pool().query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc,
+    [approvalKind,owner+':'+id,owner,JSON.stringify({...row,ownerId:owner})]);
+  if(result.state==='registered') {
+    const stamp=new Date(plan.start);
+    const localTime=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
+    const schedule={ownerId:owner,kind:'schedule',title:proposal.title,detail:['Gmail 규칙으로 자동 등록한 일정','출처: '+plan.source.label,
+      plan.source.contact?'연락: '+plan.source.contact:''].filter(Boolean).join('\n'),dueOn:seoulDay(+stamp),dueTime:localTime,done:false,createdAt:now,updatedAt:now,version:1};
+    await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
+      [owner+':'+stableId('linked-calendar:'+plan.eventId),JSON.stringify(schedule)]);
+    return {state:'registered'};
+  }
+  return {state:result.state,code:result.code};
 }

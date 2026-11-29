@@ -548,6 +548,7 @@
     if(visible==='sites'&&ready)void window.NuriPersonalSites?.mount?.();
     if(view==='files'&&ready) void window.NuriPersonalFiles?.mount?.();
     if(ready&&(view==='social'||view==='mail'))void window.NuriPersonalAutomation?.mount?.(view);
+    if(ready&&view==='mail')window.NuriPersonalInbox?.mount?.();
     if(focus&&changed) {
       el('personal-title').focus({preventScroll:true});
       window.scrollTo({top:0,behavior:'instant'});
@@ -809,6 +810,7 @@
     ready=false;
     window.NuriPersonalAccount=null;
     window.NuriPersonalAutomation?.suspend?.();
+    window.NuriPersonalInbox?.suspend?.();
     window.NuriPersonalSites?.suspend?.();
     window.NuriPersonalRevenue?.suspend?.();
     window.NuriConnectorWorkflow?.suspend?.();
