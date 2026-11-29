@@ -21,13 +21,13 @@
   const PROVIDERS = [
     {
       id: 'gmail', name: 'Gmail', kind: 'oauth',
-      summary: '‘누리원’ 라벨을 붙인 메일에서 할 일을 만들고, 답장은 승인 대기 초안으로만 만듭니다.',
+      summary: '‘누리원’ 라벨을 붙인 메일의 연락처·기한·출처를 확인해 할 일과 일정 제안으로 저장하고, 답장은 승인 대기 초안으로만 만듭니다.',
       scope: ['요청 권한: 메일 제목·보낸 사람·미리보기 읽기(읽기 전용)', '누리원은 이 연결로 메일을 보내거나 삭제하지 않습니다. 답장 초안은 ‘메일 예약’의 초안으로 들어가며 직접 승인해야 발송됩니다.'],
       api: 'Gmail API', credentials: ['클라이언트 ID', '클라이언트 보안 비밀번호'], steps: GOOGLE_APP,
     },
     {
       id: 'calendar', name: 'Google Calendar', kind: 'oauth',
-      summary: '할 일을 일정 제안으로 만들고, 승인한 제안만 내 Google 캘린더에 저장합니다.',
+      summary: '할 일을 일정 제안으로 만들고, 승인한 제안만 내 Google 캘린더에 한 번 저장합니다. 등록을 확인하지 못하면 완료로 표시하지 않습니다.',
       scope: ['요청 권한: 내 캘린더의 빈 시간 확인 및 일정 만들기', '제안 단계에서는 캘린더에 아무것도 저장하지 않습니다. 별도의 ‘캘린더에 저장’ 클릭이 있어야 저장됩니다.'],
       api: 'Google Calendar API', credentials: ['클라이언트 ID', '클라이언트 보안 비밀번호'], steps: GOOGLE_APP,
     },
@@ -82,6 +82,10 @@
   const cards = new Map();
   const results = new Map();
   const proposals = new Map();
+  const outcomes = new Map();
+  const painters = new Map();
+  const savedMail = new Set();
+  let approvals = [], approvalsError = false;
 
   function h(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -125,13 +129,13 @@
   }
 
   // ---- 요청 ---------------------------------------------------------------
-  async function call(body, timeout = 30000) {
+  async function call(body, timeout = 30000, query = '') {
     if (!alive()) throw new DOMException('stale', 'AbortError');
     const parent = controller.signal;
     const signal = AbortSignal.any && AbortSignal.timeout ? AbortSignal.any([parent, AbortSignal.timeout(timeout)]) : parent;
     let response;
     try {
-      response = await fetch(ENDPOINT, {
+      response = await fetch(ENDPOINT + query, {
         method: body ? 'POST' : 'GET', cache: 'no-store', credentials: 'same-origin', signal,
         headers: body ? {'Content-Type': 'application/json', 'X-Personal-Account': owner} : {'X-Personal-Account': owner},
         body: body ? JSON.stringify(body) : undefined,
@@ -366,6 +370,23 @@
     select.value = rows.some(row => row.id === keep) ? keep : '';
   }
 
+  // 서버가 확인해 준 일정 상태만 그대로 옮긴다. ‘등록 완료’는 Google에서 같은 일정을 확인했을 때만 쓴다.
+  const APPROVAL_STATE = {proposed: ['승인 대기', 'idle'], expired: ['제안 만료', 'idle'], registered: ['등록 완료', 'ok'],
+    uncertain: ['등록 여부 미확인', 'warn'], failed: ['등록 실패', 'warn']};
+  const sourceLine = source => [source?.label ? '출처 ' + clip(source.label, 90) : '', source?.contact ? '연락 ' + clip(source.contact, 90) : ''].filter(Boolean).join(' · ');
+  const sourceRows = source => [source?.label ? [h('dt', {text: '출처'}), h('dd', {text: clip(source.label, 200)})] : null,
+    source?.contact ? [h('dt', {text: '연락'}), h('dd', {text: clip(source.contact, 200)})] : null].flat();
+  async function loadApprovals() {
+    try {
+      const result = await call(null, 30000, '?view=calendar-approvals');
+      approvals = Array.isArray(result.approvals) ? result.approvals.filter(row => row && typeof row.id === 'string') : [];
+      approvalsError = false;
+    } catch (error) {
+      if (!alive() || error?.name === 'AbortError') throw error;
+      approvals = []; approvalsError = true;
+    }
+  }
+
   function calendarPanel(provider) {
     const wrap = h('div', {class: 'cw-work'});
     const form = h('form', {class: 'cw-form', novalidate: true});
@@ -376,24 +397,90 @@
       h('div', {class: 'cw-actions'}, h('button', {type: 'submit', class: 'btn primary', text: '일정 제안 만들기'})),
     );
     const slot = h('div', {class: 'cw-proposal', 'aria-live': 'polite'});
-    const paint = () => {
-      const proposal = proposals.get(provider.id);
-      slot.replaceChildren();
-      if (!proposal) return;
-      const approve = h('button', {type: 'button', class: 'btn primary', text: '이 일정을 Google Calendar에 저장'});
-      approve.addEventListener('click', () => void run(provider.id, '캘린더에 저장하는 중입니다…', async () => {
-        const result = await call({action: 'approve', provider: 'calendar', proposalId: proposal.id});
-        if (result.saved !== true) throw Error('저장 결과를 확인하지 못했습니다. 캘린더를 직접 확인해 주세요.');
-        proposals.delete(provider.id); paint();
-        say(provider.id, '‘' + clip(proposal.title, 60) + '’ 일정을 Google Calendar와 누리원에 저장했습니다.');
+    const history = h('div', {class: 'cw-out cw-history'});
+    // 승인과 ‘다시 확인’은 같은 요청이다. 서버가 같은 일정 ID로 먼저 조회하므로 여러 번 눌러도 일정은 하나다.
+    const settle = (row, pending, extra) => void run(provider.id, pending, async () => {
+      const result = await call({action: 'approve', provider: 'calendar', proposalId: row.id, ...(extra || {})});
+      const registered = result.saved === true;
+      outcomes.set(provider.id, {id: row.id, title: result.title || row.title, start: result.start || row.start, source: result.source || row.source,
+        state: registered ? 'registered' : result.state === 'failed' ? 'failed' : 'uncertain', receipt: result.receipt || null, failure: result.failure || null});
+      proposals.delete(provider.id);
+      await loadApprovals();
+      paint(true);
+      if (registered) {
+        say(provider.id, '‘' + clip(row.title, 60) + '’ 일정이 Google Calendar에 등록된 것을 확인했습니다.');
         window.dispatchEvent(new Event('personal-automation-changed'));
-      }));
-      slot.append(h('div', {class: 'cw-card-inner'},
-        h('strong', {text: '저장 전 제안 — 아직 캘린더에 없습니다'}),
-        h('dl', null, h('dt', {text: '제목'}), h('dd', {text: show(proposal.title, 160)}),
-          h('dt', {text: '시작'}), h('dd', {text: when(proposal.start)}), h('dt', {text: '종료'}), h('dd', {text: when(proposal.end)})),
-        h('div', {class: 'cw-actions'}, approve)));
+      } else if (result.failure?.code === 'dismissed') say(provider.id, '‘' + clip(row.title, 60) + '’ 일정은 등록되지 않은 것으로 정리했습니다. 새 일정을 제안할 수 있습니다.');
+      else say(provider.id, clip(result.failure?.message || '등록 결과를 확인하지 못했습니다. 등록 완료로 처리하지 않았습니다.', 240), true);
+    });
+    // ‘등록 안 됨으로 정리’는 연결한 Google 계정이 바뀌어 지금 캘린더로는 확인할 수 없을 때만 보인다.
+    // 사용자가 처음 쓰던 캘린더를 직접 확인한 뒤 누르는 버튼이며, 외부 호출 없이 기록만 닫는다.
+    const canDismiss = row => row.state === 'uncertain' && row.failure?.code === 'account-changed';
+    const dismissButton = row => {
+      const button = h('button', {type: 'button', class: 'btn', text: '등록 안 됨으로 정리',
+        'aria-label': '‘' + clip(row.title, 40) + '’ 처음 캘린더에 없음을 확인했으니 등록 안 됨으로 정리'});
+      button.addEventListener('click', () => settle(row, '등록 안 됨으로 정리하는 중입니다…', {resolve: 'not-created'}));
+      return button;
     };
+    const dismissed = row => row.state === 'failed' && row.failure?.code === 'dismissed';
+    const retryButton = row => {
+      const uncertain = row.state === 'uncertain';
+      const button = h('button', {type: 'button', class: 'btn', text: uncertain ? '등록 여부 다시 확인' : '같은 일정으로 다시 시도',
+        'aria-label': '‘' + clip(row.title, 40) + '’ ' + (uncertain ? '등록 여부 다시 확인' : '같은 일정으로 다시 시도')});
+      button.addEventListener('click', () => settle(row, uncertain ? 'Google Calendar에서 같은 일정을 조회하는 중입니다…' : '같은 일정으로 다시 시도하는 중입니다…'));
+      return button;
+    };
+    const outcomeView = row => {
+      if (row.state === 'registered') {
+        const link = safeHttps(row.receipt?.link);
+        return h('div', {class: 'cw-card-inner cw-receipt'},
+          h('strong', {text: '등록 완료 — Google Calendar에서 확인했습니다'}),
+          h('dl', null, h('dt', {text: '제목'}), h('dd', {text: show(row.title, 160)}),
+            h('dt', {text: '시작'}), h('dd', {text: when(row.start)}),
+            row.receipt?.confirmedAt ? [h('dt', {text: '확인 시각'}), h('dd', {text: when(row.receipt.confirmedAt)})] : null,
+            sourceRows(row.source)),
+          h('div', {class: 'cw-actions'},
+            link ? h('a', {class: 'personal-link', href: link, target: '_blank', rel: 'noopener noreferrer', text: 'Google Calendar에서 열기'}) : null,
+            h('a', {class: 'personal-link', href: '/personal?workbench=weekly#workbench', text: '주간 리뷰에서 보기'})));
+      }
+      if (dismissed(row)) {
+        return h('div', {class: 'cw-card-inner', role: 'status'},
+          h('strong', {text: '정리됨 — 캘린더에 등록되지 않은 것으로 기록했습니다'}),
+          p(clip(row.failure?.message, 240)));
+      }
+      return h('div', {class: 'cw-callout', role: 'alert'},
+        h('strong', {text: row.state === 'uncertain' ? '등록 여부를 확인하지 못했습니다' : '캘린더에 등록되지 않았습니다'}),
+        p(clip(row.failure?.message || '등록 완료로 처리하지 않았습니다. 캘린더를 직접 확인해 주세요.', 240)),
+        row.state === 'uncertain' || row.failure?.retryable
+          ? h('div', {class: 'cw-actions'}, retryButton(row), canDismiss(row) ? dismissButton(row) : null) : null);
+    };
+    const paint = arrive => {
+      const proposal = proposals.get(provider.id), outcome = outcomes.get(provider.id);
+      slot.replaceChildren();
+      if (proposal) {
+        const approve = h('button', {type: 'button', class: 'btn primary', text: '이 일정을 Google Calendar에 저장'});
+        approve.addEventListener('click', () => settle(proposal, '캘린더에 저장하는 중입니다…'));
+        slot.append(h('div', {class: 'cw-card-inner'},
+          h('strong', {text: '저장 전 제안 — 아직 캘린더에 없습니다'}),
+          h('dl', null, h('dt', {text: '제목'}), h('dd', {text: show(proposal.title, 160)}),
+            h('dt', {text: '시작'}), h('dd', {text: when(proposal.start)}), h('dt', {text: '종료'}), h('dd', {text: when(proposal.end)}),
+            sourceRows(proposal.source)),
+          h('div', {class: 'cw-actions'}, approve)));
+      } else if (outcome) slot.append(outcomeView(outcome));
+      if (arrive && slot.firstElementChild) window.NuriMotion?.arrive?.(slot.firstElementChild);
+      history.replaceChildren(h('h4', {text: '일정 등록 내역'}));
+      if (approvalsError) history.append(p('등록 내역을 불러오지 못했습니다. ‘다시 불러오기’로 확인해 주세요.', 'cw-empty'));
+      else if (!approvals.length) history.append(p('아직 일정 제안이 없습니다.', 'cw-empty'));
+      else history.append(resultList(approvals.slice(0, 8), row => {
+        const [label, tone] = dismissed(row) ? ['정리됨 · 등록 안 됨', 'idle'] : APPROVAL_STATE[row.state] || ['확인 불가', 'warn'];
+        const detail = [when(row.start), sourceLine(row.source)].filter(Boolean).join(' · ');
+        const retry = row.state === 'uncertain' || row.state === 'failed' && row.failure?.retryable;
+        return h('li', null, h('div', {class: 'cw-row-text'}, h('strong', {text: show(row.title, 120)}), h('small', {text: detail}),
+          row.state === 'failed' || row.state === 'uncertain' ? p(clip(row.failure?.message, 200), 'cw-note') : null),
+          h('div', {class: 'cw-row-actions'}, badge(label, tone), retry ? retryButton(row) : null, canDismiss(row) ? dismissButton(row) : null));
+      }));
+    };
+    painters.set(provider.id, paint);
     const invalidate = () => { if (proposals.delete(provider.id)) { paint(); say(provider.id, '조건이 바뀌어 이전 제안을 지웠습니다. 다시 제안을 만들어 주세요.'); } };
     form.elements.date.addEventListener('change', invalidate);
     form.elements.taskId.addEventListener('change', invalidate);
@@ -406,13 +493,15 @@
         const result = await call({action: 'propose', provider: 'calendar', date, taskId});
         const row = result.proposal;
         if (!row || typeof row.id !== 'string' || !row.id) throw Error('일정 제안을 받지 못했습니다.');
-        proposals.set(provider.id, {id: row.id, title: row.title, start: row.start, end: row.end});
-        paint();
+        proposals.set(provider.id, {id: row.id, title: row.title, start: row.start, end: row.end, source: row.source || null});
+        outcomes.delete(provider.id);
+        await loadApprovals();
+        paint(true);
         say(provider.id, '제안을 확인한 뒤, 맞으면 저장 버튼을 눌러 주세요.');
       });
     });
     paint();
-    wrap.append(form, slot);
+    wrap.append(form, slot, history);
     return wrap;
   }
 
@@ -440,21 +529,85 @@
   function gmailPanel(provider) {
     const out = h('div', {class: 'cw-out', 'aria-live': 'polite'});
     const draft = gmailDraft(provider);
+    let editing = null;
+    const calendarReady = () => services.get('calendar')?.connected === true;
+    // 메일에서 읽은 값은 제안일 뿐이다. 제목·연락·기한·출처를 직접 확인하고 고친 뒤 저장한다.
+    const taskEditor = mail => {
+      const from = clip(mail.from, 160);
+      const form = h('form', {class: 'cw-form cw-task-editor', novalidate: true, 'aria-label': '‘' + clip(mail.title, 40) + '’ 메일을 할 일로 저장'});
+      const projectSelect = h('select', {id: 'cw-mail-project', name: 'projectId'}, h('option', {value: '', text: '선택 안 함'}),
+        projects.map(project => h('option', {value: project.id, text: clip(project.name, 100)})));
+      const withProposal = h('button', {type: 'button', class: 'btn', text: '저장하고 일정 제안 만들기', disabled: !calendarReady()});
+      const close = h('button', {type: 'button', class: 'btn', text: '닫기'});
+      form.append(
+        field('cw-mail-title', '할 일 제목', {name: 'title', type: 'text', required: true, maxlength: 160, value: clip(mail.title, 160)}),
+        h('div', {class: 'cw-field'}, h('label', {for: 'cw-mail-contact', text: '연락처'}),
+          h('input', {id: 'cw-mail-contact', name: 'contact', type: 'text', maxlength: 200, autocomplete: 'off', value: clip(mail.address || from, 200)}),
+          h('small', {text: '회신하거나 연락할 주소·전화번호입니다. 직접 고칠 수 있습니다.'})),
+        h('div', {class: 'cw-field'}, h('label', {for: 'cw-mail-due', text: '기한(선택)'}),
+          h('input', {id: 'cw-mail-due', name: 'dueOn', type: 'date', min: today()}),
+          h('small', {text: '메일에 적힌 날짜를 자동으로 넣지 않습니다. 확인한 날짜를 직접 선택하세요.'})),
+        h('div', {class: 'cw-field'}, h('label', {for: 'cw-mail-source', text: '출처'}),
+          h('input', {id: 'cw-mail-source', name: 'source', type: 'text', maxlength: 200, value: clip('Gmail · ' + (from || '보낸 사람 미상'), 200)}),
+          h('small', {text: '할 일·일정·주간 리뷰에 함께 표시됩니다.'})),
+        h('div', {class: 'cw-field'}, h('label', {for: 'cw-mail-project', text: '프로젝트(선택)'}), projectSelect,
+          h('small', {text: '프로젝트를 고르면 그 프로젝트의 주간 리뷰에 제안·승인·등록 상태가 표시됩니다.'})),
+        h('div', {class: 'cw-actions'}, h('button', {type: 'submit', class: 'btn primary', text: '할 일로 저장'}), withProposal, close));
+      if (!calendarReady()) form.append(p('일정 제안은 Google Calendar를 연결한 뒤 만들 수 있습니다.', 'cw-note'));
+      const save = proposing => {
+        const title = form.elements.title.value.trim(), contact = form.elements.contact.value.trim(), dueOn = form.elements.dueOn.value;
+        const source = form.elements.source.value.trim(), projectId = form.elements.projectId.value;
+        if (!title) { say(provider.id, '할 일 제목을 입력해 주세요.', true); form.elements.title.focus(); return; }
+        if (dueOn && (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || dueOn < today())) { say(provider.id, '기한은 오늘 이후 날짜로 선택해 주세요.', true); form.elements.dueOn.focus(); return; }
+        void run(provider.id, '할 일로 저장하는 중입니다…', async () => {
+          if (typeof mail.id !== 'string' || !mail.id) throw Error('메일 ID가 없어 저장하지 못했습니다.');
+          const result = await call({action: 'task', provider: 'gmail', messageId: mail.id, title, contact, dueOn: dueOn || null, source, ...(projectId ? {projectId} : {})});
+          if (!result.task || typeof result.task.id !== 'string') throw Error('할 일 저장 결과를 확인하지 못했습니다.');
+          savedMail.add(mail.id); editing = null;
+          window.dispatchEvent(new Event('personal-automation-changed'));
+          const made = result.existing ? '이 메일로 만든 할 일이 이미 있어 저장된 내용을 그대로 두었습니다.'
+            : '‘' + clip(result.task.title || title, 60) + '’ 할 일을 만들었습니다. 같은 메일은 중복해서 만들지 않습니다.';
+          if (!proposing) { paint(); say(provider.id, made); return; }
+          let proposal;
+          try {
+            proposal = (await call({action: 'propose', provider: 'calendar', date: dueOn || today(), taskId: result.task.id})).proposal;
+            if (!proposal || typeof proposal.id !== 'string') throw Error('일정 제안을 받지 못했습니다.');
+          } catch (error) {
+            if (!alive() || error?.name === 'AbortError') throw error;
+            paint();
+            say(provider.id, made + ' 일정 제안은 만들지 못했습니다: ' + clip(error.message, 160), true);
+            return;
+          }
+          proposals.set('calendar', {id: proposal.id, title: proposal.title, start: proposal.start, end: proposal.end, source: proposal.source || null});
+          outcomes.delete('calendar');
+          await loadApprovals();
+          paint();
+          painters.get('calendar')?.(true);
+          say(provider.id, made + ' 일정 제안을 Google Calendar 항목에 넣었습니다.');
+          focusCard('calendar');
+          say('calendar', '제안을 확인한 뒤, 맞으면 저장 버튼을 눌러 주세요. 아직 캘린더에 저장되지 않았습니다.');
+        });
+      };
+      form.addEventListener('submit', event => { event.preventDefault(); save(false); });
+      withProposal.addEventListener('click', () => save(true));
+      close.addEventListener('click', () => { editing = null; paint(); out.querySelector('[data-mail-open="' + CSS.escape(mail.id) + '"]')?.focus(); });
+      return form;
+    };
     const paint = () => {
       const data = results.get(provider.id);
       out.replaceChildren();
       if (!Array.isArray(data)) return;
       if (!data.length) { out.append(p('표시할 메일이 없습니다.', 'cw-empty')); return; }
       out.append(resultList(data.slice(0, 20), mail => {
-        const task = h('button', {type: 'button', class: 'btn', text: '할 일로 추가', 'aria-label': '‘' + clip(mail.title, 40) + '’ 메일을 할 일로 추가'});
-        task.addEventListener('click', () => void run(provider.id, '할 일로 추가하는 중입니다…', async () => {
-          if (typeof mail.id !== 'string' || !mail.id) throw Error('메일 ID가 없어 추가하지 못했습니다.');
-          const result = await call({action: 'task', provider: 'gmail', messageId: mail.id});
-          task.textContent = '추가됨';
-          task.dataset.wasDisabled = '1';
-          say(provider.id, '‘' + clip(result.task?.title || mail.title, 60) + '’ 할 일을 만들었습니다. 같은 메일은 중복해서 만들지 않습니다.');
-          window.dispatchEvent(new Event('personal-automation-changed'));
-        }));
+        const done = savedMail.has(mail.id);
+        const task = h('button', {type: 'button', class: 'btn', text: done ? '할 일 저장됨' : '할 일로 저장', disabled: done,
+          'aria-expanded': String(editing === mail.id), data: {mailOpen: String(mail.id ?? '')}, 'aria-label': '‘' + clip(mail.title, 40) + '’ 메일을 할 일로 저장'});
+        task.addEventListener('click', () => {
+          editing = editing === mail.id ? null : mail.id;
+          paint();
+          const form = out.querySelector('.cw-task-editor');
+          if (form) { window.NuriMotion?.arrive?.(form); form.elements.title.focus(); }
+        });
         const reply = h('button', {type: 'button', class: 'btn', text: '답장 초안 쓰기', 'aria-label': '‘' + clip(mail.title, 40) + '’ 메일 답장 초안 쓰기'});
         reply.addEventListener('click', () => {
           const form = draft.querySelector('form');
@@ -466,7 +619,7 @@
         });
         return h('li', null, h('div', {class: 'cw-row-text'}, h('strong', {text: show(mail.title, 120)}),
           h('small', {text: show(mail.from, 100)}), p(clip(mail.snippet, 200), 'cw-snippet')),
-          h('div', {class: 'cw-row-actions'}, task, reply));
+          h('div', {class: 'cw-row-actions'}, task, reply), editing === mail.id && !done ? taskEditor(mail) : null);
       }));
     };
     paint();
@@ -634,14 +787,14 @@
   }
 
   function paintAll() {
-    cards.clear();
+    cards.clear(); painters.clear();
     const head = h('div', {class: 'cw-head'},
       h('div', {class: 'cw-title', 'aria-hidden': 'true'}, h('span', {text: 'nuri@one'}), h('span', {text: ' ~ connectors $ '}), h('span', {class: 'cw-cursor', text: '_'})));
     const reloadButton = h('button', {type: 'button', class: 'cw-text-button', text: '다시 불러오기', data: {cwReload: '1'}});
     const message = h('p', {class: 'cw-global', role: 'status', data: {cwGlobal: '1'}});
     if (notice) { message.textContent = notice.text; message.classList.toggle('is-error', notice.error); message.setAttribute('role', notice.error ? 'alert' : 'status'); }
     const flow=h('nav',{class:'cw-actions cw-steps','aria-label':'메일에서 성과까지'},
-      [['gmail','메일에서 할 일'],['calendar','빈 시간 찾기'],['analytics','성과 보기']].map(([id,text],index)=>{
+      [['gmail','메일에서 할 일'],['calendar','일정 제안·승인'],['analytics','성과 보기']].map(([id,text],index)=>{
         const button=h('button',{class:'btn',type:'button',text:String(index+1)+'. '+text});
         button.addEventListener('click',()=>focusCard(id));
         return button;
@@ -674,7 +827,9 @@
     serverTasks = Array.isArray(result.tasks) ? result.tasks.filter(row => row && typeof row.id === 'string').map(row => ({id: row.id, title: String(row.title ?? '')})) : [];
     projects = Array.isArray(result.projects) ? result.projects : [];
     loaded = true; loadError = '';
-    for (const provider of PROVIDERS) if (!state(provider).connected) { results.delete(provider.id); proposals.delete(provider.id); }
+    for (const provider of PROVIDERS) if (!state(provider).connected) { results.delete(provider.id); proposals.delete(provider.id); outcomes.delete(provider.id); }
+    if (services.get('calendar')?.connected === true) await loadApprovals();
+    else { approvals = []; approvalsError = false; }
     paintAll();
     if (busy) lock(true);
     if (focusId && cards.has(focusId)) {
@@ -755,7 +910,7 @@
     controller?.abort();
     controller = null; owner = null; appliedService = ''; busy = false; loaded = false; loadError = ''; notice = null; openId = null; returnId = null;
     services = new Map(); callback = ''; serverTasks = []; projects = [];
-    cards.clear(); results.clear(); proposals.clear();
+    cards.clear(); results.clear(); proposals.clear(); outcomes.clear(); painters.clear(); savedMail.clear(); approvals = []; approvalsError = false;
     if (root) { root.removeAttribute('aria-busy'); root.replaceChildren(); }
   }
 

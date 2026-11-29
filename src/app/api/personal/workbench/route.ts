@@ -1,11 +1,11 @@
 import type {NextRequest} from 'next/server';
 import {automationActor} from '@/lib/personal-automation-access';
-import {readWorkbench,readDeliveryActivity,updateWorkbench} from '@/lib/personal-workbench';
+import {readWorkbench,readDeliveryActivity,searchWorkbench,updateWorkbench} from '@/lib/personal-workbench';
 import {connectorStatus,disconnectConnector} from '@/lib/personal-connector';
 import {driveConnectionOverview} from '@/lib/personal-files';
 import {mailConnection} from '@/lib/personal-mail-auth';
 import {personalSocialOverview} from '@/lib/personal-social';
-import {body,failure,requireOrigin} from '@/lib/security';
+import {body,failure,limit,requireOrigin} from '@/lib/security';
 
 export const dynamic='force-dynamic';
 const headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'};
@@ -25,6 +25,10 @@ async function respond(req:NextRequest,write:boolean) {
       },{headers});
     }
     const view=req.nextUrl.searchParams.get('view');
+    if(!write&&view==='search'){
+      limit('workbench-search:'+actor.id,90);
+      return Response.json(await searchWorkbench(actor.id,req.nextUrl.searchParams.get('q'),req.nextUrl.searchParams.get('project')),{headers});
+    }
     if(!write&&view==='activity')return Response.json({activity:await readDeliveryActivity(actor.id)},{headers});
     if(!write&&view==='resume'){
       const [{decisions,projects},activity]=await Promise.all([readWorkbench(actor.id),readDeliveryActivity(actor.id)]);

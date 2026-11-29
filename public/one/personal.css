@@ -328,3 +328,6 @@ h2 {font-size:17px}
 .personal-feed label{display:block;margin-block:6px 2px;font-size:12px;color:var(--muted)}
 .personal-feed input[readonly]{width:100%;min-height:44px;font-size:12px}
 .personal-feed ol{margin-block:6px;padding-inline-start:20px}
+/* 업무 검색의 프로젝트 기억·승인함 결과. 기존 결과 목록 규칙을 그대로 쓴다. */
+.personal-search-heading{margin:14px 0 0;font-size:13px;font-weight:650;color:var(--muted)}
+#personal-search-memory .personal-link{display:inline-block;padding-block:10px 2px;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}

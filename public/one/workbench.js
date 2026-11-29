@@ -5,7 +5,9 @@
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
   const sections={projects:'프로젝트',weekly:'주간 리뷰',schedule:'일정 재계획',approvals:'승인함',activity:'실행 내역',connect:'연결 관리'};
   const categories={business:'사업 운영',content:'콘텐츠',seller:'판매 준비',mail:'메일',drive:'Drive',schedule:'일정',cards:'카드뉴스'};
-  const providers={chatgpt:['ChatGPT','플러그인 → 추가 → 사용자 지정 MCP 서버에서 이 주소를 등록하세요. Business·Enterprise·Edu에서 작성 기능을 지원합니다. Pro는 조회 권한으로 연결할 수 있습니다.','https://chatgpt.com/'],claude:['Claude','커넥터에서 사용자 지정 연결을 추가하고 OAuth 클라이언트는 자동 등록을 선택하세요.','https://claude.ai/'],gemini:['Gemini','사용자 지정 연결은 현재 미국의 개인 Google 계정에서 영어로 지원됩니다. 한국에서는 구독 AI의 요청 복사 기능을 사용하세요.','https://gemini.google.com/']};
+  const providers={chatgpt:['ChatGPT','웹(chatgpt.com)의 플러그인(Plugins)에서 + → 사용자 지정 MCP 서버 추가(Add custom MCP server)를 누르고 연결 주소에 이 주소를 넣으세요. 개발자 모드는 필요 없습니다. 승인함에 초안을 넣는 작성 기능은 Business·Enterprise·Edu에서, Pro는 조회만 지원합니다. 그 밖의 요금제는 OpenAI 문서에 지원 여부가 없어 확인되지 않았습니다.','https://chatgpt.com/'],claude:['Claude','웹이나 데스크톱 앱의 Customize → Connectors → Add → Add custom connector에서 이름과 이 주소를 넣고, OAuth 클라이언트는 자동 등록(Register automatically)을 선택한 뒤 Connect를 누르세요. Free 요금제는 사용자 지정 커넥터를 1개까지 쓸 수 있고, Team·Enterprise는 조직 소유자가 먼저 추가해야 합니다. 연결한 뒤에는 모바일 앱에서도 쓸 수 있습니다.','https://claude.ai/'],gemini:['Gemini','Gemini 앱의 사용자 지정 연결은 현재 미국의 개인 Google 계정에서 영어로만 지원되어, 누리원은 Gemini 앱과 연결되어 있지 않습니다. 대신 본인 Gemini API 키를 ‘AI 비서 → API 설정’에 저장하면 누리원 AI 비서에서 정식으로 사용할 수 있고, 구독 AI의 요청 복사 기능도 쓸 수 있습니다.','https://gemini.google.com/']};
+  // 사용자 지정 MCP 연결을 아직 지원하지 않는 앱. 연결 기록이 없으면 ‘연결 필요’ 대신 ‘연결 안 됨’으로 사실대로 보여 준다.
+  const unsupportedApp=new Set(['gemini']);
   const templates={
     business:{label:'1인 AI 사업자',name:'고객 제안과 주간 운영',rules:'고객이 요청한 범위와 확인되지 않은 가정을 구분한다. 제안서는 목표, 범위, 일정, 검토할 질문 순으로 쓴다. 확인되지 않은 비용이나 성과를 확정 표현으로 쓰지 않는다.',step:'고객 요청 요약 → 제안 초안 → 마감 배치 → 메일 검토',prompt:'프로젝트 기억을 읽고, 내가 제공하는 고객 요청으로 제안서 초안을 작성해 누리원 승인함에 넣어줘. 확정되지 않은 조건에는 확인 필요라고 표시해줘.'},
     content:{label:'콘텐츠 크리에이터',name:'주간 콘텐츠 제작',rules:'독자가 바로 사용할 수 있는 예시를 넣는다. 인용과 이미지의 출처를 확인한다. 채널마다 첫 문장과 길이를 조정하고, 과장 표현을 피한다.',step:'아이디어 → 카드뉴스 원고 → 채널별 문구 → 게시 전 검토',prompt:'프로젝트 기억을 읽고 내가 주는 주제를 바탕으로 카드뉴스 5장은 카드뉴스 도구로, 채널별 문구는 별도의 콘텐츠 초안으로 작성해 누리원 승인함에 넣어줘.'},
@@ -23,6 +25,40 @@
   function status(message){const el=root.querySelector('[data-workbench-status]');if(el)el.textContent=message;}
   function action(label,key,id=''){return '<button type="button" class="btn" data-action="'+key+'" data-id="'+esc(id)+'">'+label+'</button>';}
   const selectProject=(selected=projectId)=>'<option value="">선택 안 함</option>'+data.projects.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selected?' selected':'')+'>'+esc(p.name)+'</option>').join('');
+  // 프로젝트 기억의 최근 갱신·프리셋·자료 출처. 모두 사용자가 직접 쓰고 고치는 글이며 화면에는 이스케이프해서만 넣는다.
+  const memoryDay=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const memoryWhen=value=>{const at=new Date(value??'');return Number.isNaN(+at)?'':memoryDay.format(at);};
+  const httpsLink=value=>{try{const url=new URL(String(value));return url.protocol==='https:'&&!url.username&&!url.password?url.href:'';}catch{return '';}};
+  const presetFields=[['weekly','presetWeekly','주간 리뷰','예: 매출·문의·미완료 순으로 정리하고 다음 주 첫 행동을 한 줄로'],
+    ['content','presetContent','콘텐츠','예: 첫 문장은 질문으로, 과장 표현 금지, 출처가 필요한 수치는 표시'],
+    ['mail','presetMail','메일','예: 존댓말, 세 문단 이내, 약속한 날짜는 확인 필요로 표시']];
+  function memoryFields(project){
+    const presets=project?.presets??{},sources=project?.sources??[];
+    const updated=project?'<p class="workbench-muted" data-project-updated>기억 v'+esc(project.version)+(memoryWhen(project.updatedAt)?' · 최근 갱신 '+esc(memoryWhen(project.updatedAt)):'')+'</p>':'';
+    const lines=sources.map(row=>row.label+(row.ref?' | '+row.ref:'')).join('\n');
+    return updated+'<details data-project-presets'+(Object.keys(presets).length?' open':'')+'><summary>프로젝트 프리셋 (주간 리뷰·콘텐츠·메일)</summary>'+
+      '<p class="workbench-muted">이 프로젝트에서 주간 리뷰·콘텐츠 초안·메일 초안을 만들 때 누리원 AI 비서가 함께 참고합니다. 연결한 AI는 프로젝트 기억 조회로 읽습니다.</p>'+
+      presetFields.map(([kind,name,label,hint])=>'<label>'+label+'<textarea name="'+name+'" rows="2" maxlength="600" placeholder="'+esc(hint)+'">'+esc(presets[kind])+'</textarea></label>').join('')+'</details>'+
+      '<details data-project-sources'+(sources.length?' open':'')+'><summary>자료와 출처 ('+sources.length+')</summary>'+
+      (sources.length?'<ul class="workbench-list workbench-sources">'+sources.map(row=>'<li><strong>'+esc(row.label)+'</strong>'+
+        (httpsLink(row.ref)?'<a class="personal-link" href="'+esc(httpsLink(row.ref))+'" target="_blank" rel="noopener noreferrer">'+esc(row.ref)+'</a>':row.ref?'<small>'+esc(row.ref)+'</small>':'')+
+        (memoryWhen(row.addedAt)?'<small>추가 '+esc(memoryWhen(row.addedAt))+'</small>':'')+'</li>').join('')+'</ul>':'')+
+      '<label>자료 목록 (한 줄에 하나, 최대 12개)<textarea name="sourceLines" rows="3" maxlength="4800" placeholder="자료 이름 | https://주소 또는 위치 메모">'+esc(lines)+'</textarea></label>'+
+      '<small>초안에 쓴 문장과 자료의 출처를 적어 두면 업무 검색과 AI 답변에서 함께 확인할 수 있습니다.</small></details>';
+  }
+  function memoryPayload(payload){
+    payload.presets=Object.fromEntries(presetFields.map(([kind,name])=>[kind,String(payload[name]??'').trim()]));
+    const sources=String(payload.sourceLines??'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>{
+      const at=line.indexOf('|');
+      return at<0?{label:line,ref:''}:{label:line.slice(0,at).trim(),ref:line.slice(at+1).trim()};
+    });
+    for(const [,name] of presetFields)delete payload[name];
+    delete payload.sourceLines;
+    if(sources.length>12)return '자료 출처는 12개까지 저장할 수 있습니다.';
+    if(sources.some(row=>!row.label||row.label.length>80||row.ref.length>300))return '자료 이름(80자 이내)과 주소·메모(300자 이내)를 확인해 주세요.';
+    payload.sources=sources;
+    return '';
+  }
   function projects(){
     const project=data.projects.find(p=>p.id===projectId);
     const template=templates[selectedTemplate];
@@ -47,6 +83,7 @@
       '<ul class="workbench-list">'+data.projects.map(p=>'<li>'+action(esc(p.name),'edit',p.id)+'</li>').join('')+'</ul>'+
       '<form data-form="project" class="personal-form"><label>프로젝트 이름<input name="name" maxlength="80" required value="'+esc(project?.name??template?.name)+'"></label>'+
       '<label>AI가 참고할 업무 원칙<textarea name="rules" rows="4" maxlength="1600" required>'+esc(project?.rules??template?.rules)+'</textarea></label>'+
+      memoryFields(project)+
       '<div class="workbench-actions"><button class="btn primary" type="submit">기억 저장</button>'+
       (project?action('새 프로젝트','new')+action('기억 삭제','remove-project',project.id):'')+'</div></form></section>'+
       (!starter?'<section><h2>업무별 시작 가이드</h2><ul class="workbench-list">'+Object.entries(templates).map(([id,entry])=>
@@ -200,15 +237,21 @@
       {name:'Google Calendar',state:'개별 일정 작성',label:'일정 열기',href:'#schedule'},
       {name:'Apple 캘린더 · Outlook',state:'주간 일정 파일 가져오기',label:'사용 방법',href:'#guide-connections'}
     ].map(channelRow).join('')+'</ul></section><section class="personal-sheet workbench-connection-panel" aria-labelledby="workbench-ai-title"><h2 id="workbench-ai-title">본인 AI 구독 연결</h2><p class="workbench-muted">AI 앱에서 누리원을 한 번 연결하면 같은 대화에서 내 프로젝트와 업무를 조회하고 승인함에 초안을 넣을 수 있습니다. 연결은 최대 30일 동안 유지됩니다.</p>'+
+      '<ul class="workbench-list workbench-scope-list" aria-label="연결한 AI의 권한 범위"><li><strong>연결한 AI가 할 수 있는 일</strong><p>내 프로젝트 기억·오늘 업무·주간 리뷰 조회, 초안을 승인함에 넣기. 본인 계정의 자료만 읽습니다.</p></li>'+
+      '<li><strong>누리원에서 직접 승인해야 하는 일</strong><p>메일 발송, SNS 게시, Google Calendar 일정 등록. 연결한 AI는 이 작업을 실행할 수 없습니다.</p></li></ul>'+
       '<div class="workbench-address"><p>누리원 서버 주소</p><div class="workbench-copy"><code id="workbench-server-address">'+esc(connectionURL())+'</code>'+
       action('주소 복사','copy-url')+'</div></div>'+
       '<ul class="workbench-list workbench-provider-list">'+Object.entries(providers).map(([id,[name,instructions,link]])=>{
         const active=data.connections?.find(c=>c.provider===id&&c.active);
-        return '<li><div class="workbench-provider-heading"><strong>'+name+'</strong><span>'+(active?'연결됨':'연결 필요')+'</span></div>'+
+        return '<li><div class="workbench-provider-heading"><strong>'+name+'</strong><span>'+(active?'연결됨':unsupportedApp.has(id)?'연결 안 됨':'연결 필요')+'</span></div>'+
           '<p>'+instructions+'</p>'+(active?'<p class="workbench-muted">'+(active.socialRead?'SNS 목록 조회 허용':'SNS 목록 조회는 AI 앱에서 다시 연결')+'</p>':'')+
           '<div class="workbench-actions"><a class="btn" href="'+link+'" target="_blank" rel="noopener noreferrer">'+name+' 열기</a>'+
           (active?action('연결 끊기','disconnect',id):'')+'</div></li>';
-      }).join('')+'</ul><p>누리원 AI 비서의 API 연결과 구독 AI로 요청을 보내는 기능도 사용할 수 있습니다.</p></section></div>';
+      }).join('')+'</ul><p>누리원 AI 비서의 API 연결과 구독 AI로 요청을 보내는 기능도 사용할 수 있습니다. API 키와 모델은 각자 본인 계정에 저장하며, 모델은 각 제공사의 공식 모델 목록에서 확인된 것만 저장됩니다.</p>'+
+      '<div class="workbench-actions">'+action('AI 비서 열기','open-ai')+'</div>'+
+      '<h3>아직 연결되지 않은 방식</h3><ul class="workbench-list workbench-scope-list">'+
+      '<li><div class="workbench-provider-heading"><strong>ChatGPT 구독으로 누리원이 직접 답변 만들기</strong><span>연결 안 됨</span></div><p>OpenAI의 구독 사용 로그인은 오픈소스·로컬 실행 앱이 대상이고, 누리원 같은 원격 서비스는 별도 승인이 필요합니다. 승인 전에는 위의 ‘AI 앱에서 누리원 연결’이나 본인 API 키를 사용하세요.</p></li>'+
+      '<li><div class="workbench-provider-heading"><strong>Google Workspace 공식 MCP</strong><span>연결 안 됨</span></div><p>누리원과 연결되어 있지 않습니다. Gmail과 Google Calendar는 ‘연결 작업’에서 본인이 승인한 범위로만 사용합니다.</p></li></ul></section></div>';
   }
   function activity(){
     const labels={review:'확인 필요',scheduled:'예약됨',sent:'발송 완료',published:'게시 완료',sending:'발송 중',publishing:'게시 중',cancelled:'취소'};
@@ -233,6 +276,49 @@
   const currentWeek=()=>{const date=today();return calendarDay(date,-((new Date(date+'T00:00:00Z').getUTCDay()+6)%7));};
   const repeatLabels={daily:'매일',weekly:'매주',monthly:'매월'};
   const listReview=(rows,body,empty)=>rows.length?'<ul class="workbench-list">'+rows.map(body).join('')+'</ul>':'<p class="personal-empty">'+empty+'</p>';
+  // 주간 리뷰의 일정·콘텐츠 기록. 서버가 확인한 상태만 표시하고, 확인하지 못한 결과를 완료로 바꿔 쓰지 않는다.
+  const scheduleStates={proposed:'승인 대기',expired:'제안 만료',registered:'등록 완료',uncertain:'등록 여부 미확인',failed:'등록 실패'};
+  const deliveryStates={draft:'초안',review:'확인 필요',scheduled:'예약됨',sent:'발송 완료',published:'게시 완료',sending:'발송 중',publishing:'게시 중',cancelled:'취소'};
+  const reviewStamp=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const reviewWhen=value=>{const at=new Date(value??'');return Number.isNaN(+at)?'':reviewStamp.format(at);};
+  const scheduleSource=row=>[row.source?.label?'출처 '+row.source.label:'',row.source?.contact?'연락 '+row.source.contact:''].filter(Boolean).join(' · ');
+  function scheduleCounts(rows){
+    return [['제안',rows.length],['승인',rows.filter(row=>row.approvedAt).length],['등록',rows.filter(row=>row.state==='registered').length],
+      ['실패',rows.filter(row=>row.state==='failed').length],['미확인',rows.filter(row=>row.state==='uncertain').length]];
+  }
+  function deliveryState(row){
+    if(row.connected===false)return (row.kind==='mail'?'Gmail':'SNS 계정')+' 연결 안 됨 · '+(deliveryStates[row.status]||'상태 확인 불가');
+    return (deliveryStates[row.status]||'상태 확인 불가')+(row.unconfirmed?' · 결과 미확인':'')+(row.connected===null?' · 채널 상태 확인 불가':'')+(row.paused?' · 일시정지':'');
+  }
+  function weeklySchedules(review){
+    const rows=review.schedules??[];
+    const counts='<ul class="workbench-week-counts" aria-label="일정 제안 현황">'+scheduleCounts(rows).map(([label,count])=>
+      '<li><strong>'+count+'</strong><span>'+label+'</span></li>').join('')+'</ul>';
+    return '<section class="workbench-week-schedules"><h3>일정 제안과 등록</h3><p class="workbench-muted">승인한 제안만 Google Calendar에 한 번 등록합니다. 등록을 확인하지 못한 일정은 완료로 세지 않습니다.</p>'+
+      (rows.length?counts:'')+listReview(rows,row=>'<li data-schedule-state="'+esc(row.state)+'"><strong>'+esc(row.title)+'</strong>'+
+        '<small>'+esc([reviewWhen(row.start),scheduleStates[row.state]||'상태 확인 불가'].filter(Boolean).join(' · '))+'</small>'+
+        (scheduleSource(row)?'<small>'+esc(scheduleSource(row))+'</small>':'')+
+        (row.state==='registered'&&row.receipt?.confirmedAt?'<small>'+esc('등록 확인 '+reviewWhen(row.receipt.confirmedAt))+'</small>':'')+
+        (row.failure?.message?'<p>'+esc(row.failure.message)+'</p>':'')+
+        (row.state==='uncertain'||row.state==='failed'||row.state==='proposed'?'<a class="personal-link" href="#connector-workflow?service=calendar">'+
+          (row.state==='proposed'?'연결 작업에서 승인하기':'연결 작업에서 다시 확인')+'</a>':'')+'</li>',
+        '이 주에 만든 일정 제안이 없습니다.')+
+      '<a class="personal-link" href="#connector-workflow?service=gmail">메일에서 할 일과 일정 제안 만들기</a></section>';
+  }
+  function weeklyRecords(review){
+    const drafts=review.drafts??[],deliveries=review.deliveries??[],channels=review.channels;
+    const social=channels?.social,mail=channels?.mail;
+    const connected=[mail?.connected?'Gmail'+(mail.paused?'(일시정지)':''):'',...(social??[]).map(row=>(serviceNames[row.provider]||'SNS')+' '+row.label+(row.paused?'(일시정지)':''))].filter(Boolean);
+    const channelLine=!channels||social===null&&mail===null?'채널 연결 상태를 확인하지 못했습니다.':
+      connected.length?'연결한 채널: '+connected.join(', '):'연결한 메일·SNS 채널이 없습니다. 초안은 저장되지만 발송·게시는 채널을 연결한 뒤에만 할 수 있습니다.';
+    return '<section class="workbench-week-records"><h3>콘텐츠·메일 기록</h3><p class="workbench-muted">'+esc(channelLine)+'</p>'+
+      '<h4>초안과 승인</h4>'+listReview(drafts,row=>'<li><a class="personal-link" href="?review='+encodeURIComponent(row.id)+'#workbench">'+esc(row.title)+'</a>'+
+        '<small>'+esc([categories[row.category]||'초안',decisionLabel(row),row.source].filter(Boolean).join(' · '))+'</small></li>','이 주에 만든 프로젝트 초안이 없습니다.')+
+      '<h4>발송·게시</h4>'+listReview(deliveries,row=>'<li><strong>'+esc(row.title)+'</strong><small>'+
+        esc([row.kind==='mail'?'Gmail':[serviceNames[row.provider]||'SNS',row.channel].filter(Boolean).join(' '),deliveryState(row)].join(' · '))+'</small>'+
+        '<a class="personal-link" href="#'+(row.kind==='mail'?'mail':'social')+'">'+(row.kind==='mail'?'메일 예약에서 보기':'내 SNS에서 보기')+'</a></li>',
+        '이 프로젝트에 연결된 메일·SNS 초안이 없습니다.')+'</section>';
+  }
   function weeklyReport(project,review,maxRows=Infinity){
     const {window:dates,completed,unfinished,approvals}=review;
     const line=value=>String(value??'').replace(/\s+/g,' ').trim();
@@ -242,7 +328,11 @@
       return [title+' ('+rows.length+'건)',...(listed.length?listed:['없음'])].join('\n');
     };
     return ['프로젝트 주간 리뷰 · '+line(project.name),dates.start+' – '+dates.end+' · 한국 시간',
-      show('완료',completed),show('미완료',unfinished),show('현재 승인 대기',approvals)].join('\n\n');
+      show('완료',completed),show('미완료',unfinished),show('현재 승인 대기',approvals),
+      // 일정은 서버가 확인한 상태 그대로 적는다. 등록 완료는 Google에서 확인된 일정만이다.
+      ['일정 제안과 등록 ('+scheduleCounts(review.schedules??[]).map(([label,count])=>label+' '+count).join(' · ')+')',
+        ...((review.schedules??[]).slice(0,maxRows).map(row=>'- '+line(row.title)+' · '+(scheduleStates[row.state]||'상태 확인 불가')+
+          (row.source?.label?' · 출처 '+line(row.source.label):'')))].join('\n')].join('\n\n');
   }
 
   function shareWeekly(key,trigger){
@@ -398,7 +488,8 @@
       esc(metrics.period.start+' ~ '+metrics.period.end)+'</p>'+
       (channel?'<p>YouTube 조회 '+n(channel.views)+'회 · 시청 '+n(channel.minutes)+'분</p>':'')+
       (site?'<p>GA4 세션 '+n(site.sessions)+'회 · 사용자 '+n(site.users)+'명</p>':'')+'</section>':'';
-    return header+counts+tools+performance+(canCarry?weeklyImport(dates):'')+'<div class="workbench-body workbench-week-details">'+carry+done+pending+repeats+'</div>';
+    return header+counts+tools+'<div class="workbench-body workbench-week-details workbench-week-flow">'+weeklySchedules(weeklyData)+weeklyRecords(weeklyData)+'</div>'+
+      performance+(canCarry?weeklyImport(dates):'')+'<div class="workbench-body workbench-week-details">'+carry+done+pending+repeats+'</div>';
   }
   function setupWeekly(){
     weeklyStart||=currentWeek();
@@ -631,14 +722,17 @@
   function acceptRoute(url){
     const {name,inHash,legacy,requested,id}=routeParams(url);
     if(name!=='workbench'||!data)return false;
-    const before=pane+'/'+detailId;
+    const before=pane+'/'+detailId+'/'+projectId;
+    // 검색 결과에서 온 #workbench?pane=projects&project=… 는 본인 프로젝트일 때만 그 프로젝트를 연다.
+    const wanted=inHash.get('project');
+    if(wanted&&data.projects.some(row=>row.id===wanted)){projectId=wanted;selectedTemplate=null;}
     if(url.searchParams.has('workbench')?['connect','activity','weekly','approvals'].includes(requested):Object.hasOwn(renderers,requested??''))pane=requested;
     if(id){
       projectFilter='';
       if(!review(id)){pane='approvals';detailId=null;}
     } else if(inHash.has('pane')&&pane==='approvals')detailId=null;
     syncLocation();
-    return legacy||before!==pane+'/'+detailId;
+    return legacy||before!==pane+'/'+detailId+'/'+projectId;
   }
   async function loadHome(){
     const account=window.NuriPersonalAccount;
@@ -782,6 +876,7 @@
     if(key==='project-task'&&project){window.NuriPersonalWorkspace?.reviewDraft?.('task',{projectId:project.id});return;}
     if(key==='project-chat'&&project){window.NuriPersonalAI?.openProject(project.id,project.name);return;}
     if(key==='connect-pane'){event.preventDefault();switchPane('connect');return;}
+    if(key==='open-ai'){document.getElementById('personal-ai-open')?.click();return;}
     if(key==='edit'||key==='new'||key==='template'){
       projectId=key==='edit'?id:null;selectedTemplate=key==='template'?id:null;
       render();
@@ -806,7 +901,8 @@
       if(category==='cards'){
         if(decision.cardId)window.NuriPersonalAutomation?.selectSocialCard?.(decision.cardId,0);
       }else if(category==='mail'||category==='content'&&(!decision.pack||decision.pack.format==='social')){
-        window.NuriPersonalAutomation?.reviewApprovedDraft(category==='mail'?'mail':'social',title,text);
+        const linked=data.projects.find(row=>row.id===decision.projectId);
+        window.NuriPersonalAutomation?.reviewApprovedDraft(category==='mail'?'mail':'social',title,text,null,linked?{id:linked.id,name:linked.name}:null);
       }else window.NuriPersonalWorkspace?.reviewDraft('note',{title,detail:text,projectId:decision.projectId});
       return;
     }
@@ -881,6 +977,10 @@
     }
     if(action==='repeat-create'){
       void writeWeekly({action,...payload},'반복 설정을 저장했습니다.');return;
+    }
+    if(action==='project'){
+      const problem=memoryPayload(payload);
+      if(problem){status(problem);return;}
     }
     if(action==='project'&&projectId){
       payload.id=projectId;payload.version=data.projects.find(row=>row.id===projectId)?.version;

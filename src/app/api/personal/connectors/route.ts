@@ -1,6 +1,6 @@
 import type {NextRequest} from 'next/server';
 import {automationActor} from '@/lib/personal-automation-access';
-import {calendarConnectionStatus,changeConnector,connectorOverview} from '@/lib/personal-connectors';
+import {calendarApprovals,calendarConnectionStatus,changeConnector,connectorOverview} from '@/lib/personal-connectors';
 import {body,failure,requireOrigin} from '@/lib/security';
 
 export const dynamic='force-dynamic';
@@ -14,6 +14,7 @@ export async function GET(req:NextRequest) {
   try {
     const {id}=await automationActor(req);
     if(req.nextUrl.searchParams.get('view')==='calendar-status') return Response.json(await calendarConnectionStatus(id),{headers});
+    if(req.nextUrl.searchParams.get('view')==='calendar-approvals') return Response.json({approvals:await calendarApprovals(id,{limit:20})},{headers});
     return Response.json(await connectorOverview(id),{headers});
   } catch(error) {return rejected(error);}
 }

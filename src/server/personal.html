@@ -189,14 +189,15 @@
     <div class="personal-sheet">
      <form id="personal-search-form" class="personal-form" role="search">
       <label for="personal-search">제목과 내용 검색</label>
-      <input id="personal-search" name="query" type="search" maxlength="160" autocomplete="off" placeholder="할 일, 일정, 메모, 바로가기">
+      <input id="personal-search" name="query" type="search" maxlength="160" autocomplete="off" placeholder="할 일, 일정, 메모, 프로젝트 기억, 승인함">
       <label for="personal-search-kind">항목 종류</label>
-      <select id="personal-search-kind" name="kind"><option value="all">전체</option><option value="task">할 일</option><option value="schedule">일정</option><option value="note">메모</option><option value="link">바로가기</option></select>
+      <select id="personal-search-kind" name="kind"><option value="all">전체</option><option value="task">할 일</option><option value="schedule">일정</option><option value="note">메모</option><option value="link">바로가기</option><option value="memory">프로젝트 기억</option><option value="approval">승인함</option></select>
       <label for="personal-search-project" id="personal-search-project-label" hidden>프로젝트</label>
       <select id="personal-search-project" name="projectId" hidden><option value="">모든 프로젝트</option></select>
      </form>
      <p id="personal-search-status" class="personal-message" role="status"></p>
      <div id="personal-search-results"></div>
+     <div id="personal-search-memory"></div>
     </div>
    </section>
    <section id="workbench" data-personal-view="workbench" hidden aria-label="업무 작업대"></section>

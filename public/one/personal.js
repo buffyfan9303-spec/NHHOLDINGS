@@ -242,11 +242,59 @@
   }
 
   const searchText = value => String(value??'').normalize('NFKC').toLocaleLowerCase('ko');
+  // 프로젝트 기억·승인함 검색. 서버가 로그인한 계정의 작업대 문서에서만 찾고, 임베딩이나 외부 AI 호출은 쓰지 않는다.
+  // 입력이 바뀌거나 계정·화면이 달라진 뒤 도착한 응답은 버린다.
+  const memoryLabels={memory:'프로젝트 기억',preset:'프리셋',source:'자료 출처',decision:'승인함'};
+  let memoryTicket=0,memoryTimer=0;
+  function clearMemorySearch(){
+    memoryTicket++;
+    if(memoryTimer){clearTimeout(memoryTimer);memoryTimer=0;}
+    el('personal-search-memory')?.replaceChildren();
+  }
+  function paintMemorySearch(terms,kind,project){
+    const target=el('personal-search-memory');
+    if(!target)return;
+    clearMemorySearch();
+    if(!terms.length||!['all','memory','approval'].includes(kind))return;
+    const ticket=memoryTicket,account=accountId;
+    const note=text=>{target.innerHTML='<p class="personal-message" role="status">'+esc(text)+'</p>';};
+    memoryTimer=setTimeout(async()=>{
+      let rows=null;
+      try{
+        const query=new URLSearchParams({view:'search',q:terms.join(' ')});
+        if(project)query.set('project',project);
+        const response=await fetch('/api/personal/workbench?'+query,{cache:'no-store',credentials:'same-origin',headers:{'X-Personal-Account':account}});
+        const result=await response.json().catch(()=>null);
+        if(response.ok&&Array.isArray(result?.results))rows=result.results;
+      }catch{}
+      if(ticket!==memoryTicket||account!==accountId||view!=='search')return;
+      if(!rows){note('프로젝트 기억과 승인함은 검색하지 못했습니다. 잠시 후 다시 검색해 주세요.');return;}
+      const shown=rows.filter(row=>row&&typeof row.id==='string'&&(kind==='all'||(kind==='approval')===(row.type==='decision')));
+      if(!shown.length){
+        if(kind==='all')target.replaceChildren();
+        else note(kind==='approval'?'일치하는 승인함 초안이 없습니다.':'일치하는 프로젝트 기억이 없습니다.');
+        return;
+      }
+      target.innerHTML='<h3 class="personal-search-heading">프로젝트 기억·승인함 '+shown.length+'건</h3><ul class="personal-plan-results">'+shown.map(row=>{
+        const href=row.type==='decision'?'/personal?review='+encodeURIComponent(row.id)+'#workbench'
+          :'/personal#workbench?'+new URLSearchParams({pane:'projects',project:row.projectId||''});
+        return '<li><span>'+esc(memoryLabels[row.type]||'기록')+'</span><div><a class="personal-link" href="'+esc(href)+'">'+esc(row.title)+'</a>'+
+          '<small>'+esc([row.type==='memory'?'':row.project,row.excerpt].filter(Boolean).join(' · '))+'</small></div></li>';
+      }).join('')+'</ul>';
+    },250);
+  }
+
   function paintSearch() {
     if(!ready||view!=='search')return;
     const terms=searchText(searchForm.elements.query.value).trim().split(/\s+/).filter(Boolean);
     const kind=searchForm.elements.kind.value;
     const project=searchForm.elements.projectId.value;
+    paintMemorySearch(terms,kind,project);
+    if(kind==='memory'||kind==='approval'){
+      el('personal-search-status').textContent=terms.length?'':'찾을 낱말을 입력하면 '+(kind==='memory'?'프로젝트 기억·프리셋·자료 출처':'승인함 초안')+'에서 찾습니다.';
+      el('personal-search-results').replaceChildren();
+      return;
+    }
     const available=items.filter(item=>(kind==='all'||item.kind===kind)&&(!project||item.projectId===project));
     const matches=available.filter(item=>{
       if(!terms.length)return true;
@@ -755,6 +803,7 @@
     feedClear();
     el('personal-week-status').textContent='';
     el('personal-search-results').replaceChildren();
+    clearMemorySearch();
     el('personal-search-status').textContent='';
     document.body.classList.add('personal-revalidating');
     ready=false;
@@ -785,7 +834,9 @@
     route(true);
     return true;
   }
-  window.NuriPersonalWorkspace={syncProjects,openProjectRecords,tasks(){
+  window.NuriPersonalWorkspace={syncProjects,openProjectRecords,projectName(id){
+    return ready&&typeof id==='string'?projectName(id):'';
+  },tasks(){
     return ready?items.filter(item=>item.kind==='task'&&!item.done).sort(dateOrder).map(({id,title})=>({id,title})):[];
   },activate(){
     openAssistant=new URLSearchParams(location.search).has('ai');

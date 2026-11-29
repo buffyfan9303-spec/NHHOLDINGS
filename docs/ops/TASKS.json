@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 1,
+  "revision": 3,
   "goal": "누리원+누리마켓 통합 안정화(설계서 UNIFIED-ONE-MARKET.md)",
   "constraints": {
     "branch": "claude/unified-ops",
@@ -105,6 +105,120 @@
       "title": "로컬 NURI ONE·MARKET README에 정본이 NHHOLDINGS임을 명시(삭제·이동 금지)",
       "status": "pending",
       "priority": "P2"
+    },
+    {
+      "id": "A1",
+      "batch": "assistant-1130",
+      "title": "메일의 연락·기한·출처를 편집해 할 일과 일정 제안으로 저장, 승인한 일정만 Google Calendar에 1회 등록(동일 이벤트 식별자·조회·영수증·불명확 상태 표시)",
+      "status": "done_local",
+      "priority": "P0",
+      "files": [
+        "src/lib/personal-connectors.ts",
+        "public/one/connector-workflow.js",
+        "tests/personal-assistant-flow.test.ts"
+      ],
+      "evidence": "2026-11-30 독립 Claude 통합: calendar-hardening.patch 적용(재연결·경합·409 불명확), 화면에 계정 변경 시에만 ‘등록 안 됨으로 정리’·정리됨 표시, Gemini 앱 연결 안 됨/개인 API 정식 표시. 최종 후보 로컬 검증: personal-assistant-flow 2 pass, typecheck·npm test(브라우저 동선 포함)·build rc=0, Chromium·WebKit 390/1440 두 테마 실제 클릭(두 계정·정리·새로고침·테마 전환·더보기·SNS·AI 설정). 실제 Google·실기기 미실시."
+    },
+    {
+      "id": "A2",
+      "batch": "assistant-1130",
+      "title": "주간 리뷰에 일정 제안/승인/등록/실패와 출처 표시",
+      "status": "done_local",
+      "priority": "P0",
+      "dependsOn": [
+        "A1"
+      ],
+      "files": [
+        "src/lib/personal-project-planning.ts",
+        "public/one/workbench.js"
+      ],
+      "evidence": "2026-11-30 최종 후보 로컬 검증 통과(A1 evidence 참조). 운영 배포 결과는 A7."
+    },
+    {
+      "id": "A3",
+      "batch": "assistant-1130",
+      "title": "프로젝트 기억: 자료·출처, 최근 갱신, 프로젝트별 주간리뷰/콘텐츠/메일 프리셋, 권한 적용 검색(임베딩·외부 호출 없음)",
+      "status": "done_local",
+      "priority": "P0",
+      "files": [
+        "src/lib/personal-workbench.ts",
+        "public/one/workbench.js",
+        "public/one/personal.js"
+      ],
+      "evidence": "2026-11-30 최종 후보 로컬 검증 통과(A1 evidence 참조). 운영 배포 결과는 A7."
+    },
+    {
+      "id": "A4",
+      "batch": "assistant-1130",
+      "title": "PR #81 프로젝트 초안 연결 보호 + 카드뉴스/메일/SNS 초안의 프로젝트 기록·승인·발행 상태를 주간 리뷰에 연결(연결한 SNS만)",
+      "status": "done_local",
+      "priority": "P0",
+      "dependsOn": [
+        "A2"
+      ],
+      "evidence": "2026-11-30 최종 후보 로컬 검증 통과(A1 evidence 참조). 운영 배포 결과는 A7."
+    },
+    {
+      "id": "A5",
+      "batch": "assistant-1130",
+      "title": "가입 승인·계정 격리 회귀 테스트, /api/one/mcp 텍스트·초안 도구와 개인 AI 구독 공식 연결 안내(미연결 서비스는 사실대로 표시)",
+      "status": "done_local",
+      "priority": "P0",
+      "files": [
+        "src/app/api/one/mcp/route.ts",
+        "public/one/workbench.js"
+      ],
+      "evidence": "2026-11-30 최종 후보 로컬 검증 통과(A1 evidence 참조). 운영 배포 결과는 A7."
+    },
+    {
+      "id": "A6",
+      "batch": "assistant-1130",
+      "title": "typecheck·test·build·Chromium PC/모바일 두 테마 검수, 커밋·push·PR(main 대상, 병합·배포는 독립 세션)",
+      "status": "done_local",
+      "priority": "P0",
+      "dependsOn": [
+        "A1",
+        "A2",
+        "A3",
+        "A4",
+        "A5"
+      ],
+      "evidence": "2026-11-30 독립 Claude 통합: calendar-hardening.patch 적용(재연결·경합·409 불명확), 화면에 계정 변경 시에만 ‘등록 안 됨으로 정리’·정리됨 표시, Gemini 앱 연결 안 됨/개인 API 정식 표시. 최종 후보 로컬 검증: personal-assistant-flow 2 pass, typecheck·npm test(브라우저 동선 포함)·build rc=0, Chromium·WebKit 390/1440 두 테마 실제 클릭(두 계정·정리·새로고침·테마 전환·더보기·SNS·AI 설정). 실제 Google·실기기 미실시."
+    },
+    {
+      "id": "A7",
+      "batch": "assistant-1130",
+      "title": "PR 병합·Vercel 운영 배포·nhholdings.xyz 공개 smoke(독립 Claude, 필수 체크 확인, admin/force 없음)",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependsOn": [
+        "A6"
+      ],
+      "note": "배포 결과·deploy id·alias는 작업 폴더 release-handoff.md에 기록. 대기 중 배포를 성공으로 쓰지 않는다."
+    }
+  ],
+  "batches": [
+    {
+      "id": "unified-1116",
+      "goal": "누리원+누리마켓 통합 안정화(설계서 UNIFIED-ONE-MARKET.md)",
+      "branch": "claude/unified-ops",
+      "note": "2026-11-16 통합 안정화 배치. 아래 T1~T10 그대로 보존."
+    },
+    {
+      "id": "assistant-1130",
+      "goal": "누리원 비서 동선: 메일→할 일→승인한 일정 1회→주간 리뷰, 프로젝트 기억·프리셋, 콘텐츠 기록 연결, 개인 AI 구독 공식 연결",
+      "branch": "claude/one-assistant-workflows-1130",
+      "base": "PR #81 HEAD 5eaa8b2317198c26fa729d7b67a903333280b90d (main 4e1f1c1)",
+      "approvedAt": "2026-11-30",
+      "approval": "사용자 2026-11-30: 제안 1~5 모두 진행. 구현·자체 점검·PR 준비는 Claude 구현 세션, 검수·병합·배포는 독립 Claude 세션.",
+      "holds": [
+        "일정/메일 실기기 이전 검증 보류 유지",
+        "이메일 외부 발송·게시 금지",
+        "운영 DB SQL 쓰기·신규 운영 마이그레이션 금지",
+        "MARKET_MODE·LIVE_APPROVED 변경 금지",
+        "OpenAI SIWC 원격 호스팅 승인 우회 금지",
+        "PR #81 닫지 않음"
+      ]
     }
   ]
 }
