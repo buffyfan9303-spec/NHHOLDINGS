@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 3,
+  "revision": 4,
   "goal": "누리원+누리마켓 통합 안정화(설계서 UNIFIED-ONE-MARKET.md)",
   "constraints": {
     "branch": "claude/unified-ops",
@@ -189,12 +189,54 @@
       "id": "A7",
       "batch": "assistant-1130",
       "title": "PR 병합·Vercel 운영 배포·nhholdings.xyz 공개 smoke(독립 Claude, 필수 체크 확인, admin/force 없음)",
-      "status": "in_progress",
+      "status": "done",
       "priority": "P0",
       "dependsOn": [
         "A6"
       ],
-      "note": "배포 결과·deploy id·alias는 작업 폴더 release-handoff.md에 기록. 대기 중 배포를 성공으로 쓰지 않는다."
+      "note": "배포 결과·deploy id·alias는 작업 폴더 release-handoff.md에 기록. 대기 중 배포를 성공으로 쓰지 않는다.",
+      "evidence": "운영 READY: PR #82 merge 651cdae → production dpl_7wFHFM6H26L821ZjwmTbRthYEPCT READY, alias nhholdings.xyz/www 동일 배포, 공개 smoke 통과(작업 폴더 2026-11-30-assistant-release.trSfnB/release-handoff.md 1·2절). 실계정·실기기 검증은 보류 유지."
+    },
+    {
+      "id": "M1",
+      "batch": "mail-accounts-1130",
+      "title": "Gmail 다계정 연결(수신 전용 OAuth, 같은 계정 재연결 upsert, 해제)·통합 받은편지함(계정 필터·커서 페이지·부분 오류)",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependsOn": [
+        "A7"
+      ]
+    },
+    {
+      "id": "M2",
+      "batch": "mail-accounts-1130",
+      "title": "메일→캘린더 자동 등록 규칙(기본 꺼짐·명시적 활성화·보낸 사람/라벨·활성화 이후 메일만·모호/지난 일정 제외·결정적 이벤트 ID·기존 승인 영수증 재사용·cron)",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependsOn": [
+        "M1"
+      ]
+    },
+    {
+      "id": "M3",
+      "batch": "mail-accounts-1130",
+      "title": "받은편지함 UI(계정 추가·상태·다시 연결·해제·규칙 폼)와 PC/모바일·두 테마 브라우저 회귀(Chromium chrome 채널+WebKit)",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependsOn": [
+        "M1"
+      ]
+    },
+    {
+      "id": "M4",
+      "batch": "mail-accounts-1130",
+      "title": "PR #83 검수·병합·Vercel 운영 배포·공개 smoke(독립 Claude, admin/force 없음)",
+      "status": "in_progress",
+      "priority": "P0",
+      "dependsOn": [
+        "M2",
+        "M3"
+      ]
     }
   ],
   "batches": [
@@ -218,6 +260,19 @@
         "MARKET_MODE·LIVE_APPROVED 변경 금지",
         "OpenAI SIWC 원격 호스팅 승인 우회 금지",
         "PR #81 닫지 않음"
+      ]
+    },
+    {
+      "id": "mail-accounts-1130",
+      "goal": "누리원 여러 메일 계정 등록·한 번에 보기·메일 내용의 캘린더 자동 등록",
+      "branch": "claude/one-multi-mail-1130",
+      "base": "main 651cdae39427dcece0e62479b53efce1c5412a39",
+      "approvedAt": "2026-11-30",
+      "approval": "사용자 2026-11-30: 여러 메일 계정 등록·한 번에 보기·메일 내용 캘린더 자동 등록 요청. 구현은 server/UI Claude, 통합·검수·배포는 독립 Claude.",
+      "holds": [
+        "실제 사용자 Google 계정 연결·실제 일정 쓰기·발송 금지",
+        "운영 DB 직접 쓰기·.env 열람·과금 변경 금지",
+        "Microsoft/IMAP 미지원(연결 가능처럼 표시하지 않음)"
       ]
     }
   ]

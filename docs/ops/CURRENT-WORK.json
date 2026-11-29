@@ -1,17 +1,17 @@
 {
-  "updatedAt": "2026-11-30T08:00:00+09:00",
+  "updatedAt": "2026-11-30T08:05:00+09:00",
   "project": "NHHOLDINGS (NURI ONE + NURI MARKET)",
-  "sourceTarget": "이 저장소의 claude/one-assistant-workflows-1130 작업 체크아웃",
-  "branch": "claude/one-assistant-workflows-1130",
-  "baselineHead": "5eaa8b2317198c26fa729d7b67a903333280b90d",
+  "sourceTarget": "이 저장소의 claude/one-multi-mail-1130 작업 체크아웃",
+  "branch": "claude/one-multi-mail-1130",
+  "baselineHead": "651cdae39427dcece0e62479b53efce1c5412a39",
   "design": "docs/UNIFIED-ONE-MARKET.md",
   "ledger": "docs/ops/TASKS.json",
   "latestHumanSteering": {
     "at": "2026-11-30",
-    "quote": "앞서 제안한 1~5번 모두 진행, 메일→할 일→승인한 일정 1회→주간 리뷰를 첫 정상 동선으로, 개인 AI 구독 공식 경로 연결, 계정 분리와 PC/모바일 검수 후 배포까지 전부 Claude",
-    "interpretation": "기존 unified-1116 배치(T1~T10)는 보존하고 assistant-1130 배치(A1~A6)를 추가한다. 이 구현 세션은 구현·자체 점검·PR 준비까지, 독립 Claude 세션이 검수·병합·배포를 맡는다. 실기기 일정/메일 검증 보류, 외부 발송·운영 DB 쓰기·신규 운영 마이그레이션 금지는 유지."
+    "quote": "누리원에서 여러 메일 계정 등록·한 번에 보기·메일 내용의 캘린더 자동 등록",
+    "interpretation": "assistant-1130(A1~A7, A7 운영 READY 완료)을 보존하고 mail-accounts-1130(M1~M4)을 추가한다. 실계정 연결·실제 일정 쓰기·발송·운영 DB 쓰기 금지 유지."
   },
-  "phase": "ASSISTANT_1130_RELEASING",
+  "phase": "MAIL_ACCOUNTS_1130_RELEASING",
   "notes": "새 지시는 명시적 취소·대체가 아니면 TASKS.json에 추가한다. docs/COLLAB.md에 시작·종료를 기록한다. 2026-11-30 구현 세션은 시간 초과(124)로 끝났고 유효 변경을 보존해 독립 Claude가 통합·검수·PR·배포를 이어받았다(A7).",
   "previous": {
     "updatedAt": "2026-11-16T02:58:24Z",
@@ -25,5 +25,5 @@
     },
     "sourceTarget": "/Users/flare/Developer/엔에이치홀딩스/개발/NHHOLDINGS/claude-unified"
   },
-  "activeBatch": "assistant-1130"
+  "activeBatch": "mail-accounts-1130"
 }
