@@ -64,7 +64,8 @@ test('template content validates, renders offline and passes every self-check fo
   assert.ok(fixed.fixes.length>0);
   assert.ok(previewPolicy.startsWith('sandbox allow-scripts'));
   assert.match(previewPolicy,/connect-src 'none'/);
-  assert.doesNotMatch(previewPolicy,/allow-same-origin|allow-forms/);
+  assert.doesNotMatch(previewPolicy,/allow-same-origin|allow-top-navigation/);
+  assert.match(previewPolicy,/form-action 'none'/);
 });
 
 test('one-click creation is idempotent, verifies and repairs AI output, falls back across providers and isolates trial links', async () => {

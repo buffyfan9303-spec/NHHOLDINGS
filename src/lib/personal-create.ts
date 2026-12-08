@@ -169,7 +169,10 @@ export function parseJson(output:string):unknown {
 // ---------- AI 없이 만드는 기본 초안: 키가 없어도 한 번에 동작하는 결과와 링크를 준다 ----------
 export function draftContent(k:CreateKind,brief:string):CreateContent {
   const words=brief.replace(/[\r\n]+/g,' ').split(/[,.·]|\s(?:을|를|으로|로)\s/)[0].trim();
-  const name=[...(words||'새 프로젝트')].slice(0,14).join('').trim()||'새 프로젝트';
+  // 이름은 14자 안에서 어절 단위로 자른다(낱말 중간에서 끊지 않는다). 첫 어절이 길면 그 어절만 14자로 자른다.
+  const parts=(words||'새 프로젝트').split(/\s+/);let name='';
+  for(const part of parts){const next=name?name+' '+part:part;if([...next].length>14)break;name=next;}
+  name=name||[...parts[0]].slice(0,14).join('')||'새 프로젝트';
   const topic=[...brief.trim()].slice(0,120).join('');
   if(k==='shop')return {brand:name,tagline:name+', 필요한 것만 골라 담는 곳',intro:topic,palette:{accent:'#2f6f5e'},categories:['대표 상품','세트'],
     products:[['기본','대표 상품',12000],['프리미엄','대표 상품',24000],['소포장','대표 상품',8000],['선물 세트','세트',39000],['정기 구성','세트',45000],['체험 세트','세트',15000]]
@@ -332,8 +335,9 @@ export async function changeCreation(actor:Actor,input:Record<string,unknown>){
 
 // 시범 링크. 결과 HTML은 불투명 출처 sandbox로 열려 누리원 쿠키·저장소에 닿지 못하고,
 // 네트워크·폼 전송·외부 자원이 막혀 입력이 밖으로 나가지 않는다. 검색 노출과 프레임 삽입을 막는다.
+// allow-forms는 앱 시안의 입력 폼이 submit 이벤트를 받게 하려는 것뿐이며, form-action 'none'이 실제 전송을 막는다.
 export const previewPolicy = [
-  "sandbox allow-scripts allow-modals allow-popups allow-downloads",
+  "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads",
   "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", "img-src data: blob:", "font-src data:",
   "media-src data: blob:", "connect-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "base-uri 'none'",
 ].join('; ');

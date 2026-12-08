@@ -97,7 +97,9 @@ const trialNote = '누리원 원클릭 만들기로 만든 시범 페이지입�
 // 상품 이미지 자리: 외부 이미지 없이 이름 첫 글자와 색으로 구분되는 SVG.
 function thumb(name:string,index:number){
   const hue=(index*47+18)%360;
-  const letter=esc([...name.trim()][0]??'·');
+  // 상품 이름이 같은 말로 시작하는 경우가 많아 마지막 낱말의 첫 글자를 쓴다(기본·프리미엄·세트가 서로 구별되게).
+  const words=name.trim().split(/\s+/).filter(Boolean);
+  const letter=esc([...(words.at(-1)??'')][0]??'·');
   return '<svg viewBox="0 0 320 240" role="img" aria-label="'+esc(name)+' 이미지 자리" focusable="false"><defs><linearGradient id="g'+index+'" x1="0" y1="0" x2="1" y2="1">'+
     '<stop offset="0" stop-color="hsl('+hue+' 46% 82%)"/><stop offset="1" stop-color="hsl('+((hue+40)%360)+' 42% 66%)"/></linearGradient></defs>'+
     '<rect width="320" height="240" fill="url(#g'+index+')"/><circle cx="252" cy="58" r="74" fill="hsl('+hue+' 50% 92% / .55)"/>'+
@@ -109,8 +111,8 @@ export function renderShop(c:ShopContent){
   const css=base(c.palette.accent)+`
 header.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 header.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:64px}
-.brand{font-weight:800;font-size:1.125rem;letter-spacing:-.02em;min-width:0}
-.cart-btn{position:relative}
+.brand{font-weight:800;font-size:1.125rem;letter-spacing:-.02em;min-width:0;overflow-wrap:anywhere;line-height:1.3}
+.cart-btn{position:relative;flex:none;white-space:nowrap}
 .count{min-width:1.6em;height:1.6em;padding:0 .4em;border-radius:999px;background:var(--accent);color:var(--accent-ink);font-size:.8125rem;display:inline-grid;place-items:center;font-variant-numeric:tabular-nums}
 .hero{padding:56px 0 32px}
 .hero h1{font-size:clamp(1.75rem,5vw,3rem);max-width:18ch}
@@ -242,12 +244,13 @@ document.querySelectorAll('.reveal').forEach(n=>io.observe(n));})();`;
 export function renderApp(c:AppContent){
   const css=base(c.palette.accent)+`
 body{background:var(--soft)}
+.shell>*{min-width:0}
 .shell{width:min(560px,100%);margin-inline:auto;min-height:100vh;min-height:100dvh;background:var(--bg);display:flex;flex-direction:column;border-inline:1px solid var(--line)}
 header.app{padding:20px 18px 8px}
 header.app h1{font-size:1.375rem}
 header.app p{color:var(--muted);font-size:.9375rem;margin-top:4px}
 .search{margin:10px 18px 0;display:flex}
-.search input{flex:1;min-height:44px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--card)}
+.search input{flex:1;width:100%;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--card)}
 [role=tablist]{display:flex;gap:4px;padding:12px 14px 0;overflow-x:auto;border-bottom:1px solid var(--line)}
 [role=tab]{min-height:44px;padding:0 14px;border:0;background:none;border-bottom:3px solid transparent;cursor:pointer;color:var(--muted);font-weight:600;white-space:nowrap;transition:color .16s,border-color .16s}
 [role=tab][aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}
@@ -261,10 +264,10 @@ ul.items .detail{padding:0 0 14px;color:var(--muted)}
 .new{animation:enter .28s var(--ease)}
 @keyframes enter{from{opacity:0;transform:translateY(-6px)}}
 .empty{color:var(--muted);padding:20px 0;text-align:center}
-form.add{display:grid;gap:12px;padding:18px;margin:0 18px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius)}
+form.add{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px;padding:18px;margin:0 18px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius)}
 form.add h2{font-size:1.0625rem}
-form.add label{display:grid;gap:6px;font-size:.9375rem;font-weight:600}
-form.add :is(input,select){min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-weight:400}
+form.add label{display:grid;min-width:0;gap:6px;font-size:.9375rem;font-weight:600}
+form.add :is(input,select){width:100%;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-weight:400}
 .status{min-height:1.5em;font-size:.875rem;color:var(--accent-text)}`;
   const tabs=c.tabs.map((t,i)=>({...t,id:'t'+i}));
   const body=`<div class="shell" data-nuri="app"><header class="app"><h1>${esc(c.name)}</h1><p>${esc(c.purpose)}</p></header>
@@ -289,11 +292,12 @@ select(tabs[0]);document.querySelector('#t0 ul.items').prepend(li);form.reset();
   return documentHtml(c.name,c.purpose,css,body,script);
 }
 
+// 무늬는 글자 영역(y 440 아래 왼쪽)을 피해 위쪽과 오른쪽 아래 모서리에만 둔다. 글자 대비는 배경색 기준으로 이미 검증된다.
 function motifShapes(motif:PosterContent['motif'],accent:string,foreground:string){
-  if(motif==='circles')return `<circle cx="860" cy="260" r="300" fill="${accent}" opacity=".9"/><circle cx="220" cy="1080" r="200" fill="none" stroke="${foreground}" stroke-width="6" opacity=".35"/><circle cx="880" cy="980" r="90" fill="${foreground}" opacity=".12"/>`;
-  if(motif==='grid')return Array.from({length:6},(_,r)=>Array.from({length:5},(_,k)=>`<rect x="${90+k*190}" y="${110+r*190}" width="120" height="120" rx="18" fill="${(r+k)%3===0?accent:foreground}" opacity="${(r+k)%3===0?.9:.08}"/>`).join('')).join('');
-  if(motif==='waves')return Array.from({length:7},(_,i)=>`<path d="M-40 ${260+i*70} C 260 ${180+i*70}, 560 ${360+i*70}, 1120 ${240+i*70}" fill="none" stroke="${i%2?foreground:accent}" stroke-width="${i%2?4:14}" opacity="${i%2?.2:.85}"/>`).join('');
-  return `<polygon points="0,0 1080,0 1080,520 0,860" fill="${accent}" opacity=".92"/><line x1="0" y1="980" x2="1080" y2="640" stroke="${foreground}" stroke-width="6" opacity=".3"/>`;
+  if(motif==='circles')return `<circle cx="860" cy="190" r="240" fill="${accent}" opacity=".9"/><circle cx="200" cy="200" r="110" fill="none" stroke="${foreground}" stroke-width="6" opacity=".35"/><circle cx="975" cy="1245" r="60" fill="${foreground}" opacity=".12"/>`;
+  if(motif==='grid')return Array.from({length:2},(_,r)=>Array.from({length:5},(_,k)=>`<rect x="${90+k*190}" y="${110+r*190}" width="120" height="120" rx="18" fill="${(r+k)%3===0?accent:foreground}" opacity="${(r+k)%3===0?.9:.08}"/>`).join('')).join('');
+  if(motif==='waves')return Array.from({length:7},(_,i)=>`<path d="M-40 ${110+i*42} C 260 ${40+i*42}, 560 ${190+i*42}, 1120 ${90+i*42}" fill="none" stroke="${i%2?foreground:accent}" stroke-width="${i%2?4:14}" opacity="${i%2?.2:.85}"/>`).join('');
+  return `<polygon points="0,0 1080,0 1080,300 0,420" fill="${accent}" opacity=".92"/><line x1="0" y1="445" x2="1080" y2="325" stroke="${foreground}" stroke-width="6" opacity=".3"/>`;
 }
 
 // 포스터는 1080×1350 SVG 하나. 글자는 SVG text라 줄바꿈을 직접 나눈다(한국어는 어절 단위).
