@@ -408,6 +408,21 @@
     button.nextElementSibling.hidden=!open;
     button.setAttribute('aria-expanded',String(open));
   }
+  // 상태 문구와 시각 상태(info·pending·error)를 함께 바꾼다. 문구 자체가 정보이며 색은 보조 신호다.
+  function planStatus(note,text,state){
+    if(!note)return;
+    note.textContent=text;
+    if(text&&state)note.dataset.state=state;else delete note.dataset.state;
+  }
+  // 미리보기 항목 진입(T2): 사용자가 정리를 누른 때만 한 번 재생한다. 이후 화면 갱신·패널 이동에서는 다시 재생하지 않고,
+  // 모션 감소 설정이나 WAAPI 미지원이면 즉시 최종 상태다. 포커스와 입력은 애니메이션을 기다리지 않는다.
+  function revealPlanItems(list){
+    if(!('animate' in Element.prototype)||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    [...list.querySelectorAll('h3,[data-weekly-plan-item]')].slice(0,8).forEach((node,index)=>{
+      node.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],
+        {duration:240,delay:index*28,easing:'cubic-bezier(.22,1,.36,1)',fill:'backwards'});
+    });
+  }
   function planItemFields(row){
     return Object.fromEntries(['kind','title','detail','dueOn','dueTime'].map(name=>[name,row.querySelector('[name='+name+']').value]));
   }
@@ -430,7 +445,7 @@
         return '<div class="workbench-plan-item" data-weekly-plan-item data-plan-kind="'+row.kind+'"'+(row.held?' data-plan-held':'')+'>'+
         '<label class="workbench-check"><input type="checkbox" name="item"><span data-plan-title>'+esc(row.title)+'</span></label>'+
         '<small data-plan-when>'+esc(planItemWhen(row,row.held))+'</small>'+
-        (row.held?'<p class="workbench-plan-held" data-plan-held-note>'+esc(row.held)+'. 날짜를 고치거나 선택하지 마세요.</p>':'')+
+        (row.held?'<p class="workbench-plan-held" data-plan-held-note>'+esc(row.held)+'. 날짜를 고친 뒤 선택하세요.</p>':'')+
         '<button type="button" class="workbench-quiet" aria-expanded="false" aria-controls="'+editor+'" data-action="plan-edit">항목 수정</button>'+
         '<div class="personal-form workbench-plan-fields" id="'+editor+'" hidden>'+
         '<label>제목<input name="title" maxlength="160" value="'+esc(row.title)+'"></label>'+
@@ -445,9 +460,10 @@
       }).join('');
       preview.hidden=false;
       const held=rows.filter(row=>row.held).length;
-      note.textContent=rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. '+(held?'날짜 확인이 필요한 '+held+'개는 보류했습니다. ':'')+'확인 후 등록할 항목을 선택하세요.';
+      planStatus(note,rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. '+(held?'날짜 확인이 필요한 '+held+'개는 보류했습니다. ':'')+'확인 후 등록할 항목을 선택하세요.','info');
       preview.querySelector('input[type=checkbox]').focus({preventScroll:true});
-    }catch(error){note.textContent=error.message;}
+      revealPlanItems(preview.querySelector('[data-weekly-plan-items]'));
+    }catch(error){planStatus(note,error.message,'error');}
   }
 
   function weeklyImport(dates){
@@ -534,7 +550,7 @@
       section.querySelector('h3').textContent=(rows[0].dataset.planKind==='schedule'?'일정':'할 일')+' '+rows.length+'개';
     });
     if(!list.querySelector('[data-weekly-plan-item]')){form.hidden=true;list.replaceChildren();}
-    panel.querySelector('[data-weekly-plan-status]').textContent='';
+    planStatus(panel.querySelector('[data-weekly-plan-status]'),'');
     panel.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
     fresh.replaceWith(panel);
   }
@@ -571,7 +587,7 @@
       .filter(row=>row.querySelector('[name=item]').checked):[];
     running=true;
     const planNote=planPanel?.querySelector('[data-weekly-plan-status]');
-    if(planNote)planNote.textContent='선택한 '+submitted.length+'개 항목을 등록하는 중입니다.';
+    planStatus(planNote,'선택한 '+submitted.length+'개 항목을 등록하는 중입니다.','pending');
     root.setAttribute('aria-busy','true');
     root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=true;});
     try{
@@ -588,7 +604,7 @@
     }catch(error){
       if(!signal.aborted){
         const notice=input.action==='import-plan'&&root.querySelector('[data-weekly-plan-status]');
-        if(notice)notice.textContent=error.message+' 선택과 수정 내용은 그대로 두었습니다. 같은 내용 그대로 다시 승인·등록하면 이 프로젝트에 이미 등록된 같은 항목은 건너뜁니다.';
+        if(notice)planStatus(notice,error.message+' 선택과 수정 내용은 그대로 두었습니다. 같은 내용 그대로 다시 승인·등록하면 이 프로젝트에 이미 등록된 같은 항목은 건너뜁니다.','error');
         else status(error.message);
         root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
       }
@@ -962,7 +978,7 @@
     if(preview.hidden)return;
     preview.hidden=true;
     preview.querySelector('[data-weekly-plan-items]').replaceChildren();
-    panel.querySelector('[data-weekly-plan-status]').textContent='수정한 답변을 다시 정리해 주세요.';
+    planStatus(panel.querySelector('[data-weekly-plan-status]'),'수정한 답변을 다시 정리해 주세요.','info');
   });
   root.addEventListener('submit',event=>{
     event.preventDefault();
@@ -973,12 +989,12 @@
     if(action==='import-plan'){
       const fields=[...form.querySelectorAll('[data-weekly-plan-item]')].filter(row=>row.querySelector('[name=item]').checked);
       const note=form.parentElement.querySelector('[data-weekly-plan-status]');
-      if(!fields.length){note.textContent='등록할 항목을 선택해 주세요.';return;}
+      if(!fields.length){planStatus(note,'등록할 항목을 선택해 주세요.','error');return;}
       const items=fields.map(planItemFields);
       const invalid=items.findIndex((item,index)=>!item.title.trim()||(item.kind==='schedule'||item.dueTime)&&!item.dueOn||
         !fields[index].querySelector('[name=dueOn]').validity.valid||fields[index].hasAttribute('data-plan-held'));
       if(invalid>=0){
-        note.textContent='선택한 항목의 제목과 날짜를 확인해 주세요. 날짜는 해당 주의 오늘 이후로 입력할 수 있습니다.';
+        planStatus(note,'선택한 항목의 제목과 날짜를 확인해 주세요. 날짜는 해당 주의 오늘 이후로 입력할 수 있습니다.','error');
         togglePlanEditor(fields[invalid].querySelector('[data-action=plan-edit]'),true);
         fields[invalid].querySelector(items[invalid].title.trim()?'[name=dueOn]':'[name=title]').focus();
         return;

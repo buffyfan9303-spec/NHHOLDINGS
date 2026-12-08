@@ -18,6 +18,7 @@ const wsOpen=html.indexOf('<div class="personal-workspace">'),mainAt=html.indexO
 const rail=html.slice(html.indexOf('>',wsOpen)+1,mainAt);
 const shell=head+'<body class="personal-app"><div id="one-personal-view"><div class="personal-workspace">'+rail+'<main id="personal-main" tabindex="-1" class="personal-main">'
  +'<section id="workbench" data-personal-view="workbench" aria-label="업무 작업대"></section></main></div></div></body></html>';
+const settle=page=>page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
 const types={'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.woff2':'font/woff2'};
 const project={id:'7a1e2b3c-4d5e-4f60-8a9b-0c1d2e3f4a01',name:'고객 안내 프로젝트',rules:'',version:2};
 const day=offset=>new Date(Date.now()+9*36e5+offset*864e5).toISOString().slice(0,10);
@@ -83,7 +84,7 @@ async function scenario(page,tag,width,theme){
  await panel.getByRole('button',{name:'할 일과 일정 정리'}).click();
  assert.match(await note.textContent(),/2개 제안을 정리했습니다\. 아직 등록하지 않았습니다\./);
  assert.equal(await page.evaluate(()=>document.activeElement.type),'checkbox','focus moves to first item');
- if(shots)await page.screenshot({path:shots+'/plan-preview-'+tag+'.png',fullPage:true});
+ if(shots)await settle(page),await page.screenshot({path:shots+'/plan-preview-'+tag+'.png',fullPage:true});
  // keyboard: Space selects, Enter in editor never submits
  await page.keyboard.press('Space');
  const first=panel.locator('[data-weekly-plan-item]').first();
@@ -98,7 +99,7 @@ async function scenario(page,tag,width,theme){
  assert.equal(await first.locator('[name=item]').isChecked(),true,'selection kept after failure');
  assert.equal(await first.getByLabel('제목').inputValue(),'견적서 보내기 (수정)','edit kept after failure');
  assert.equal(await submit.isEnabled(),true,'retry available');
- if(shots)await page.screenshot({path:shots+'/plan-failure-'+tag+'.png',fullPage:true});
+ if(shots)await settle(page),await page.screenshot({path:shots+'/plan-failure-'+tag+'.png',fullPage:true});
  await submit.click();
  await page.waitForFunction(()=>/등록하는 중입니다/.test(document.querySelector('[data-weekly-plan-status]').textContent));
  assert.equal(await note.textContent(),'선택한 1개 항목을 등록하는 중입니다.');
@@ -106,13 +107,13 @@ async function scenario(page,tag,width,theme){
  await submit.click({force:true}).catch(()=>{});
  assert.equal(posts.length,2,'pending register is not re-sent');
  assert.doesNotMatch(await page.locator('#workbench').textContent(),/1개 등록/,'no success before server confirms');
- if(shots)await page.screenshot({path:shots+'/plan-pending-'+tag+'.png',fullPage:true});
+ if(shots)await settle(page),await page.screenshot({path:shots+'/plan-pending-'+tag+'.png',fullPage:true});
  release();
  await page.getByText('1개 등록.').waitFor();
  assert.deepEqual(posts[1].items.map(item=>item.title),['견적서 보내기 (수정)']);
  assert.equal(await page.locator('[data-weekly-plan-item]').count(),1,'unselected item stays for later');
  await layout(page,width,theme);
- if(shots)await page.screenshot({path:shots+'/plan-success-'+tag+'.png',fullPage:true});
+ if(shots)await settle(page),await page.screenshot({path:shots+'/plan-success-'+tag+'.png',fullPage:true});
  return metrics;
 }
 

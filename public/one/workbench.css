@@ -205,3 +205,16 @@
 /* WebKit은 긴 프로젝트 이름만큼 select를 넓혀 화면 밖으로 밀어낸다. 열을 라벨 너비로 묶어 다른 브라우저와 같은 폭을 유지한다. */
 #workbench .workbench-week-project{grid-template-columns:minmax(0,1fr)}
 #workbench .workbench-week-project select{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* 주간 계획 가져오기: 날짜 보류 항목과 상태 문구. 보류 이유는 항목 아래 전폭으로 둔다. */
+.workbench-plan-item .workbench-plan-held{grid-column:1/-1;grid-row:3;margin:2px 0 4px 26px;padding-inline-start:10px;border-inline-start:2px solid var(--danger);color:var(--danger);font-size:.875rem;line-height:1.55;word-break:keep-all;overflow-wrap:anywhere}
+#workbench .workbench-plan-item[data-plan-held] small[data-plan-when]{color:var(--danger);font-weight:600}
+.workbench-plan-import [data-weekly-plan-status]{transition:color .15s cubic-bezier(.2,0,0,1),border-color .15s cubic-bezier(.2,0,0,1);border-inline-start:2px solid transparent;padding-inline-start:10px;word-break:keep-all;overflow-wrap:anywhere}
+.workbench-plan-import [data-weekly-plan-status][data-state=error]{color:var(--danger);border-inline-start-color:var(--danger)}
+.workbench-plan-import [data-weekly-plan-status][data-state=info]{border-inline-start-color:var(--teal)}
+.workbench-plan-import [data-weekly-plan-status][data-state=pending]{color:var(--muted);border-inline-start-color:var(--muted)}
+.workbench-plan-import [data-weekly-plan-status][data-state=pending]::before{content:'';display:inline-block;inline-size:.5em;block-size:.5em;margin-inline-end:.5em;border-radius:50%;background:currentColor;vertical-align:.1em;animation:workbench-plan-wait 1.1s ease-in-out infinite alternate}
+@keyframes workbench-plan-wait{from{opacity:.35}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){
+ .workbench-plan-import [data-weekly-plan-status]{transition:none}
+ .workbench-plan-import [data-weekly-plan-status][data-state=pending]::before{animation:none}
+}
