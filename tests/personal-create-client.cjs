@@ -28,7 +28,7 @@ function ready(id,kind,version=2,extra={}){
 }
 
 async function scenario(page,name,tag,width){
- const posts=[];const state={creations:[]};let mode='fail';let release=null;
+ const posts=[];const state={creations:[],jev:{configured:false,version:0}};let mode='fail';let release=null;
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
   if(url.origin!==source)return route.abort();
@@ -40,12 +40,13 @@ async function scenario(page,name,tag,width){
   }
   if(url.pathname==='/api/personal/create'){
    assert.equal(req.headers()['x-personal-account'],owner);
-   if(req.method()==='GET')return route.fulfill({json:{kinds:{},providers:[],creations:state.creations}});
+   if(req.method()==='GET')return route.fulfill({json:{kinds:{},providers:[],creations:state.creations,jev:state.jev}});
    const body=req.postDataJSON();posts.push(body);
+   if(body.action==='jev-save'||body.action==='jev-remove'){state.jev={configured:body.action==='jev-save',version:state.jev.version+1};return route.fulfill({json:state.jev});}
    if(body.action==='create'){
     if(mode==='fail'){mode='slow';return route.fulfill({status:502,json:{error:'AI로 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'}});}
     if(mode==='slow')await new Promise(resolve=>{release=resolve;});
-    const item=ready(body.requestId,body.kind,2,body.kind==='poster'?{imagePrompt:'Editorial poster concept, warm accent on deep navy, no text.'}:{});
+    const item=ready(body.requestId,body.kind,2,body.kind==='poster'?{imagePrompt:'Editorial poster concept, warm accent on deep navy, no text.',checks:[{id:'jev-fake_proof',label:'Jev 확인 필요 · 실제처럼 보이는 후기·실적이 있을 수 있음',ok:false,warn:true},{id:'x',label:'Jev 사용 한도로 검수를 건너뛰었습니다.',ok:true,skipped:true}]}:{});
     state.creations=[item,...state.creations.filter(c=>c.id!==item.id)];
     return route.fulfill({json:item});
    }
@@ -75,6 +76,26 @@ async function scenario(page,name,tag,width){
  assert.ok(await root.locator('[data-create-ai-note]').isVisible());
  assert.equal(await root.locator('input[name=kind]:checked').getAttribute('value'),'shop');
  assert.match(await root.locator('[data-create-list]').textContent(),/아직 만든 결과가 없습니다/);
+
+ // Jev 검수 연결: 키는 보내고 비우며, 화면에는 연결 여부만 남는다.
+ const jev=root.locator('[data-create-jev]');
+ await jev.locator('summary').click();
+ assert.equal(await jev.locator('[data-jev-state]').textContent(),'연결 안 됨');
+ await jev.getByRole('button',{name:'저장'}).click();
+ assert.equal(posts.length,0);
+ assert.match(await status.textContent(),/Jev API 키를 입력/);
+ await jev.getByLabel('Jev API 키').fill('jev-fixture-key-0123456789');
+ await jev.getByLabel('Jev API 키').press('Enter');
+ await page.getByText('Jev 검수를 연결했습니다.').waitFor();
+ assert.deepEqual(posts.shift(),{action:'jev-save',apiKey:'jev-fixture-key-0123456789'});
+ assert.equal(await jev.getByLabel('Jev API 키').inputValue(),'');
+ assert.match(await jev.locator('[data-jev-state]').textContent(),/^연결됨/);
+ assert.equal(await jev.getByRole('button',{name:'연결 해제'}).isVisible(),true);
+ await jev.getByRole('button',{name:'연결 해제'}).click();
+ await page.getByText('Jev 검수 연결을 해제했습니다.').waitFor();
+ assert.deepEqual(posts.shift(),{action:'jev-remove'});
+ assert.equal(await jev.getByRole('button',{name:'연결 해제'}).isVisible(),false);
+ await jev.locator('summary').click();
 
  // 짧은 요청은 보내지 않는다.
  await brief.fill('잼');
@@ -133,6 +154,8 @@ async function scenario(page,name,tag,width){
  assert.notEqual(posts[2].requestId,posts[1].requestId);
  const poster=root.locator('[data-create-result] .create-card.is-featured');
  assert.match(await poster.locator('.create-prompt pre').textContent(),/Editorial poster/);
+ assert.equal(await poster.locator('.create-checks li[data-warn]').count(),1,'jev warning shown, not blocking');
+ assert.equal(await poster.locator('.create-checks li[data-skipped]').count(),1);
  assert.equal(await root.locator('[data-create-list] .create-card').count(),1,'earlier result moves to the list');
 
  // 4. 링크 끄기 → 다시 만들기 → 삭제(확인 창), 매번 버전을 보낸다.

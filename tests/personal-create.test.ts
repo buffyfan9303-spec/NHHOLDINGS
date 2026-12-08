@@ -79,6 +79,10 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   const calls:Array<{provider:Provider;kind:string}> = [];
   const replies:Partial<Record<Provider,Array<string|number>>> = {};
   let stall:((signal:AbortSignal)=>void)|null = null;
+  // Jev(TypeSafe) 가짜 응답: 회차마다 질문별 noul 값을 하나씩 꺼내 쓴다. 숫자 하나면 HTTP 상태 코드로 응답한다.
+  const jevReplies:Array<Record<string,number>|number> = [];
+  const jevCalls:Array<{auth:string;body:{model:string;state:{request:string};questions:Record<string,{type:string;instructions:string}>}}> = [];
+  const low = {exaggeration:.05,fake_proof:.04,impersonation:.02,personal_data:.01,off_request:.1};
   try {
     await database.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE nh_web;');
     await database.exec(await readFile('db/dashboard.sql','utf8'));
@@ -92,6 +96,16 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
       if (url.origin === env.SUPABASE_URL) {
         const user = users[headers.get('Authorization')?.slice(7) as Account];
         return user ? Response.json({...user,email_confirmed_at:'2026-11-19T00:00:00Z'}) : new Response(null,{status:401});
+      }
+      if (url.hostname==='api.typesafe.ai') {
+        assert.equal(url.pathname,'/v1/systemone');
+        assert.equal(init?.redirect,'error');
+        assert.equal(init?.cache,'no-store');
+        const body = JSON.parse(String(init?.body));
+        jevCalls.push({auth:headers.get('Authorization')??'',body});
+        const next = jevReplies.shift() ?? low;
+        if (typeof next==='number') return Response.json({error:'upstream fixture-key-only'},{status:next});
+        return Response.json({model:'jev-fixture',answers:Object.fromEntries(Object.entries(next).map(([id,noul])=>[id,{type:'noul',noul}]))});
       }
       const provider = (Object.keys(hosts) as Provider[]).find(id=>hosts[id]===url.hostname);
       assert.ok(provider,'only approved AI hosts are called: '+url.hostname);
@@ -215,6 +229,55 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.notEqual(cancelled.status,200);
     stall = null;
     assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===cancelledId).status,'failed');
+    tick();
+
+    // 8-1. Jev 검수: 키는 저장 후 응답에 나오지 않고, 걸린 항목은 AI 수정 요청으로 돌아가며, Jev 장애는 공개를 막지 않고 그대로 알린다.
+    await json(await act(request('owner',{action:'jev-save',apiKey:'short'})),400);
+    assert.equal((await json(await list(request('owner')))).jev.configured,false);
+    const jevKey = 'owner-jev-fixture-key-only-0123456789';
+    assert.equal((await json(await act(request('owner',{action:'jev-save',apiKey:jevKey})))).configured,true);
+    assert.doesNotMatch(JSON.stringify((await database.query("SELECT data FROM nh_documents WHERE kind='personal-jev'")).rows),/fixture-key-only/);
+    assert.equal((await json(await list(request('friend')))).jev.configured,false,'jev key is per account');
+    const before = calls.length;
+    replies.openai = [JSON.stringify(draftContent('landing','세무 상담')),JSON.stringify(draftContent('landing','세무 상담'))];
+    jevReplies.push({...low,exaggeration:.92},low);
+    const judged = await json(await create('owner','landing','openai',randomUUID(),'1인 세무사 사무실 소개 페이지'));
+    assert.equal(judged.status,'ready',judged.error);
+    assert.equal(judged.rounds,2,'jev finding triggers one repair round');
+    assert.equal(calls.length-before,2);
+    assert.equal(jevCalls.length,2);
+    assert.equal(jevCalls[0].auth,'Bearer '+jevKey);
+    assert.equal(jevCalls[0].body.model,'jev-latest');
+    assert.equal(jevCalls[0].body.state.request,'1인 세무사 사무실 소개 페이지');
+    assert.deepEqual(Object.values(jevCalls[0].body.questions).map(q=>q.type),['noul','noul','noul','noul','noul']);
+    assert.ok(judged.checks.some((c:{id:string;ok:boolean})=>c.id==='jev'&&c.ok));
+    tick();
+    // Jev 한도 초과: 결과는 공개되고 검수를 건너뛴 사실이 남는다.
+    replies.openai = [JSON.stringify(draftContent('app','헬스장 앱'))];
+    jevReplies.push(429);
+    const skipped = await json(await create('owner','app','openai'));
+    assert.equal(skipped.status,'ready');
+    assert.match(skipped.checks.find((c:{id:string})=>c.id==='jev').label,/사용 한도/);
+    assert.equal(skipped.checks.find((c:{id:string})=>c.id==='jev').skipped,true);
+    // 세 번 모두 걸리면 막지 않고 '확인 필요'로 표시한다.
+    replies.openai = Array.from({length:3},()=>JSON.stringify(draftContent('shop','잼 가게')));
+    jevReplies.push(...Array.from({length:3},()=>({...low,fake_proof:.88})));
+    const warned = await json(await create('owner','shop','openai'));
+    assert.equal(warned.status,'ready');
+    assert.equal(warned.rounds,3);
+    const warning = warned.checks.find((c:{id:string})=>c.id==='jev-fake_proof');
+    assert.deepEqual([warning.ok,warning.warn],[false,true]);
+    assert.match(warning.label,/후기/);
+    tick();
+    // 연결 해제 뒤에는 Jev를 부르지 않는다. AI 없는 기본 초안도 Jev를 부르지 않는다.
+    assert.equal((await json(await act(request('owner',{action:'jev-remove'})))).configured,false);
+    const jevBefore = jevCalls.length;
+    replies.openai = [JSON.stringify(draftContent('poster','포스터'))];
+    assert.equal((await json(await create('owner','poster','openai'))).status,'ready');
+    await json(await act(request('owner',{action:'jev-save',apiKey:jevKey})));
+    assert.equal((await json(await create('owner','motion','draft'))).status,'ready');
+    assert.equal(jevCalls.length,jevBefore);
+    await json(await act(request('owner',{action:'jev-remove'})));
     tick();
 
     // 9. 공유 끄기·다시 만들기·만료·삭제는 버전으로 보호되고 이전 링크는 바로 막힌다.

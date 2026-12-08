@@ -69,6 +69,8 @@
         for (const check of item.checks) {
           const li = el('li', (check.fixed ? '자동 수정 · ' : '') + check.label);
           li.dataset.ok = String(check.ok);
+          if (check.warn) li.dataset.warn = '';
+          if (check.skipped) li.dataset.skipped = '';
           checks.append(li);
         }
         node.append(el('p', '자체 검사' + (item.rounds > 1 ? ' · AI에 ' + (item.rounds - 1) + '회 수정 요청' : ''), 'create-label'), checks);
@@ -105,6 +107,7 @@
       const o = el('option', label); o.value = value; o.disabled = value === 'auto' && !state.providers.length; return o; }));
     select.value = [...select.options].some(o => o.value === chosen && !o.disabled) ? chosen : state.providers.length ? 'auto' : 'draft';
     root.querySelector('[data-create-ai-note]').hidden = !!state.providers.length;
+    paintJev();
     result.replaceChildren(...(last ? [card(last, true)] : []));
     const rest = state.creations.filter(item => item.id !== last?.id);
     list.replaceChildren(...(rest.length ? rest.map(item => card(item, false)) : last ? [] : [el('p', '아직 만든 결과가 없습니다.', 'create-meta')]));
@@ -133,6 +136,30 @@
       if (action === 'remove' && last?.id === item.id) last = null;
       else if (last?.id === item.id) last = result;
       await load(message, 'info');
+    } catch (error) {
+      if (!controller.signal.aborted) status(error.message, 'error');
+    } finally { busy = false; }
+  }
+
+  // Jev(TypeSafe) 검수 연결. 키는 저장 후 다시 보여 주지 않고, 화면에는 연결 여부만 남긴다.
+  function paintJev() {
+    const box = root.querySelector('[data-create-jev]');
+    const on = !!state?.jev?.configured;
+    box.querySelector('[data-jev-state]').textContent = on ? '연결됨 · AI로 만든 결과를 공개 전에 판정합니다.' : '연결 안 됨';
+    box.querySelector('[data-jev-remove]').hidden = !on;
+    box.querySelector('[name=jevKey]').placeholder = on ? '새 키로 바꿀 때만 입력' : 'TypeSafe 콘솔에서 발급한 키';
+  }
+
+  async function saveJev(action) {
+    if (busy) return;
+    const input = root.querySelector('[name=jevKey]');
+    if (action === 'jev-save' && input.value.trim().length < 16) { status('Jev API 키를 입력해 주세요.', 'error'); input.focus(); return; }
+    busy = true;
+    try {
+      state.jev = await call(action === 'jev-save' ? {action, apiKey:input.value.trim()} : {action}, controller.signal);
+      input.value = '';
+      paintJev();
+      status(action === 'jev-save' ? 'Jev 검수를 연결했습니다.' : 'Jev 검수 연결을 해제했습니다.', 'info');
     } catch (error) {
       if (!controller.signal.aborted) status(error.message, 'error');
     } finally { busy = false; }
@@ -195,7 +222,21 @@
     const actions = el('div', null, 'create-submit');
     const go = el('button', '한 번에 만들기', 'btn primary'); go.type = 'submit';
     actions.append(go);
-    form.append(fieldset, brief, source, note, actions);
+    const jev = el('details', null, 'create-jev');
+    jev.dataset.createJev = '';
+    const summary = el('summary', 'Jev 검수 연결(선택)');
+    const jevState = el('p', '연결 안 됨', 'create-meta'); jevState.dataset.jevState = '';
+    const jevHelp = el('p', 'Jev는 글을 만드는 대신 판정만 하는 TypeSafe 모델입니다. 연결하면 AI가 만든 결과의 과장 표현·가짜 후기·다른 회사 사칭·개인정보 요구·요청 불일치를 검사해, 걸린 항목은 AI에 다시 고치도록 요청합니다. 호출마다 TypeSafe 사용량이 차감됩니다.', 'create-meta');
+    const keyLabel = el('label', 'Jev API 키');
+    const keyInput = el('input'); keyInput.type = 'password'; keyInput.name = 'jevKey'; keyInput.autocomplete = 'off'; keyInput.spellcheck = false;
+    keyLabel.append(keyInput);
+    const jevActions = el('div', null, 'create-actions');
+    const jevSave = button('저장', () => saveJev('jev-save'));
+    const jevRemove = button('연결 해제', () => saveJev('jev-remove')); jevRemove.dataset.jevRemove = ''; jevRemove.hidden = true;
+    jevActions.append(jevSave, jevRemove);
+    jev.append(summary, jevState, jevHelp, keyLabel, jevActions);
+    keyInput.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void saveJev('jev-save'); } });
+    form.append(fieldset, brief, source, note, jev, actions);
     form.addEventListener('submit', submit);
     form.addEventListener('change', event => {
       if (event.target.name === 'kind') { area.placeholder = kinds[event.target.value][2]; requestId = null; }

@@ -47,6 +47,13 @@
 .create-checks li {padding:4px 9px;border-radius:999px;border:1px solid var(--line);font-size:.8rem;color:var(--muted)}
 .create-checks li[data-ok="true"]::before {content:'✓ ';color:var(--teal);font-weight:700}
 .create-checks li[data-ok="false"] {border-color:var(--danger);color:var(--danger)}
+.create-checks li[data-warn] {border-color:var(--amber,var(--danger));color:var(--ink)}
+.create-checks li[data-warn]::before {content:'! ';color:var(--amber,var(--danger));font-weight:700}
+.create-checks li[data-skipped]::before {content:'– ';color:var(--muted)}
+.create-jev {border-top:1px solid var(--line);padding-top:10px;display:grid;gap:8px}
+.create-jev > summary {min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
+.create-jev label {display:grid;gap:6px;font-weight:600}
+.create-jev input {width:100%;min-height:44px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--inset);color:var(--ink);font:inherit}
 .create-prompt {display:grid;gap:6px;justify-items:start;min-width:0}
 .create-prompt pre {width:100%;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--inset);white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.875rem;line-height:1.55;max-height:220px;overflow:auto}
 .create-list-title {margin:8px 0 0;font-size:1rem}

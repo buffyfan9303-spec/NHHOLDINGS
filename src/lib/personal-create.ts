@@ -3,6 +3,7 @@ import {Script} from 'node:vm';
 import {pool} from '@/server/postgres.cjs';
 import {uuidPattern} from '@/server/personal-workspace.cjs';
 import {MarketError, textValue} from '@/lib/security';
+import {reviewWithJev} from '@/lib/personal-jev';
 import {generatePersonalAI, isPersonalAIProvider, listPersonalAIProviders, type PersonalAIProvider} from '@/lib/personal-ai-providers';
 import {contrast, renderCreation, type AppContent, type CreateContent, type CreateKind, type LandingContent, type MotionContent,
   type PosterContent, type ShopContent} from '@/lib/personal-create-templates';
@@ -12,7 +13,8 @@ import {contrast, renderCreation, type AppContent, type CreateContent, type Crea
 
 export const createKinds = {shop:'쇼핑몰', landing:'웹페이지', app:'앱', poster:'포스터 이미지', motion:'모션 영상'} as const satisfies Record<CreateKind,string>;
 type Source = PersonalAIProvider|'draft';
-type Check = {id:string;label:string;ok:boolean;fixed?:boolean};
+// warn: 공개를 막지 않는 확인 필요 항목(Jev 판정 등). skipped: 검수를 하지 못한 사실을 그대로 알림.
+type Check = {id:string;label:string;ok:boolean;fixed?:boolean;warn?:boolean;skipped?:boolean};
 type Creation = {
   ownerId:string; kind:CreateKind; brief:string; title:string; source:Source; status:'running'|'ready'|'failed';
   html:string; checks:Check[]; rounds:number; error:string; token:string|null; expiresAt:string|null;
@@ -235,9 +237,17 @@ async function generate(actor:string,k:CreateKind,brief:string,order:PersonalAIP
       for(let round=1;;round++){
         const parsed=parseJson(output);
         const result=parsed?validateContent(k,parsed):{content:null,problems:['JSON 객체 하나만 출력해야 합니다.'],fixes:[]};
-        if(result.content&&!result.problems.length)return {provider,content:result.content,fixes:result.fixes,rounds:round};
-        if(round>2)throw new MarketError('AI 결과가 검증을 통과하지 못했습니다: '+result.problems.slice(0,3).join(' '),422);
-        output=await generatePersonalAI(actor,provider,repairMessages(k,brief,output,result.problems),{signal});
+        let problems=result.problems;
+        if(result.content&&!problems.length){
+          // 구조가 맞으면 Jev(연결된 경우)가 과장·가짜 후기·사칭·개인정보 요구·요청 불일치를 판정한다.
+          // 걸린 항목은 수정 요청에 넣고, 마지막 회차까지 남으면 공개를 막지 않고 '확인 필요'로 표시한다.
+          const review=await reviewWithJev(actor,brief,result.content,signal);
+          const findings=review&&'findings' in review?review.findings:[];
+          if(!findings.length||round>2)return {provider,content:result.content,fixes:result.fixes,rounds:round,review};
+          problems=findings.map(f=>f.problem);
+        }
+        if(round>2)throw new MarketError('AI 결과가 검증을 통과하지 못했습니다: '+problems.slice(0,3).join(' '),422);
+        output=await generatePersonalAI(actor,provider,repairMessages(k,brief,output,problems),{signal});
       }
     }catch(error){
       if(signal?.aborted)throw error;
@@ -288,7 +298,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
     return view(id,rows[0].data);
   };
   try{
-    let content:CreateContent,fixes:string[]=[],rounds=0,used:Source='draft';
+    let content:CreateContent,fixes:string[]=[],rounds=0,used:Source='draft',review:Awaited<ReturnType<typeof reviewWithJev>>=null;
     if(source==='draft'){
       ({content,fixes}=validateContent(k,draftContent(k,brief)));
     }else{
@@ -297,12 +307,15 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
       if(source!=='auto'&&!configured.includes(source))throw new MarketError('선택한 AI가 연결되어 있지 않습니다.',409);
       const order=source==='auto'?configured:[source,...configured.filter(p=>p!==source)];
       const made=await generate(actor.id,k,brief,order,signal);
-      ({content,fixes,rounds}=made);used=made.provider;
+      ({content,fixes,rounds,review}=made);used=made.provider;
     }
     const html=renderCreation(k,content);
     const checks=checkHtml(k,html);
     if(fixes.length)checks.push({id:'fixed',label:fixes.join(' '),ok:true,fixed:true});
-    const failedChecks=checks.filter(check=>!check.ok);
+    if(review&&'skipped' in review)checks.push({id:'jev',label:review.skipped,ok:true,skipped:true});
+    else if(review&&!review.findings.length)checks.push({id:'jev',label:'Jev 검수 통과(과장·가짜 후기·사칭·개인정보 요구·요청 일치)',ok:true});
+    else if(review)for(const f of review.findings)checks.push({id:'jev-'+f.id,label:'Jev 확인 필요 · '+f.flag,ok:false,warn:true});
+    const failedChecks=checks.filter(check=>!check.ok&&!check.warn);
     if(failedChecks.length)return await finish({status:'failed',source:used,checks,rounds,error:'자체 검사를 통과하지 못했습니다: '+failedChecks.map(c=>c.label).join(', ')});
     const title=(content as {brand?:string;name?:string;headline?:string;title?:string});
     return await finish({status:'ready',source:used,html,checks,rounds,error:'',title:title.brand??title.name??title.headline??title.title??createKinds[k],

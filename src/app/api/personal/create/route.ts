@@ -1,6 +1,7 @@
 import type {NextRequest} from 'next/server';
 import {automationActor} from '@/lib/personal-automation-access';
 import {changeCreation, createCreation, listCreations} from '@/lib/personal-create';
+import {changeJev, jevStatus} from '@/lib/personal-jev';
 import {body, failure, limit, requireOrigin} from '@/lib/security';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,8 @@ function rejected(error: unknown) {
 export async function GET(req: NextRequest) {
   try {
     const actor = await automationActor(req);
-    return Response.json(await listCreations(actor.id), {headers});
+    const [list, jev] = await Promise.all([listCreations(actor.id), jevStatus(actor.id)]);
+    return Response.json({...list, jev}, {headers});
   } catch (error) {
     return rejected(error);
   }
@@ -32,6 +34,7 @@ export async function POST(req: NextRequest) {
       limit('personal-create:' + actor.id, 6);
       return Response.json(await createCreation(actor, input, req.signal), {headers});
     }
+    if (input.action === 'jev-save' || input.action === 'jev-remove') return Response.json(await changeJev(actor.id, input), {headers});
     return Response.json(await changeCreation(actor, input), {headers});
   } catch (error) {
     return rejected(error);
