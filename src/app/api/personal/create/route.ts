@@ -1,0 +1,39 @@
+import type {NextRequest} from 'next/server';
+import {automationActor} from '@/lib/personal-automation-access';
+import {changeCreation, createCreation, listCreations} from '@/lib/personal-create';
+import {body, failure, limit, requireOrigin} from '@/lib/security';
+
+export const dynamic = 'force-dynamic';
+// AI 내용 생성(최대 3회 요청)과 제공자 전환까지 한 요청 안에서 끝낸다.
+export const maxDuration = 300;
+const headers = {'Cache-Control': 'private, no-store'};
+
+function rejected(error: unknown) {
+  const response = failure(error);
+  response.headers.set('Cache-Control', headers['Cache-Control']);
+  return response;
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const actor = await automationActor(req);
+    return Response.json(await listCreations(actor.id), {headers});
+  } catch (error) {
+    return rejected(error);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    requireOrigin(req);
+    const actor = await automationActor(req);
+    const input = await body(req);
+    if (input.action === 'create') {
+      limit('personal-create:' + actor.id, 6);
+      return Response.json(await createCreation(actor, input, req.signal), {headers});
+    }
+    return Response.json(await changeCreation(actor, input), {headers});
+  } catch (error) {
+    return rejected(error);
+  }
+}

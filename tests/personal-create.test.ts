@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import test from 'node:test';
+import {PGlite} from '@electric-sql/pglite';
+import {NextRequest} from 'next/server';
+import {GET as list, POST as act} from '../src/app/api/personal/create/route';
+import {GET as tryLink} from '../src/app/try/[token]/route';
+import {POST as configure} from '../src/app/api/personal/ai/providers/route';
+import {checkHtml, draftContent, parseJson, previewPolicy, validateContent} from '../src/lib/personal-create';
+import {renderCreation, type CreateKind} from '../src/lib/personal-create-templates';
+
+// 원클릭 만들기 서버: 요청 하나 = 결과 하나, AI 검증·수정·제공자 전환, 시범 링크 격리·만료·공유 끄기, 계정 분리.
+// 외부 호출은 모두 가짜 fetch로 막고 승인된 AI 호스트만 응답한다. 실제 키·실제 AI 호출은 쓰지 않는다.
+const origin = 'https://personal-create.example.invalid';
+const users = {
+  owner:{id:'42decf1a-1bd0-4c3e-8bd0-2331300be881',email:'owner@example.invalid'},
+  friend:{id:'42decf1a-1bd0-4c3e-8bd0-2331300be882',email:'friend@example.invalid'},
+  viewer:{id:'42decf1a-1bd0-4c3e-8bd0-2331300be883',email:'viewer@example.invalid'},
+};
+type Account = keyof typeof users;
+const env = {
+  DATABASE_URL:'postgres://test-only', MARKET_ORIGIN:origin, MARKET_MODE:'test', SUPABASE_URL:'https://create-auth.example.invalid',
+  SUPABASE_PUBLISHABLE_KEY:'fixture-only', SESSION_SECRET:'local-only-personal-create-fixture-key-000',
+  OPERATOR_EMAIL:users.owner.email, OPERATOR_USER_ID:users.owner.id,
+};
+const hosts = {openai:'api.openai.com',anthropic:'api.anthropic.com',gemini:'generativelanguage.googleapis.com'} as const;
+type Provider = keyof typeof hosts;
+const kinds:CreateKind[] = ['shop','landing','app','poster','motion'];
+
+function request(account?:Account, payload?:object, from = origin) {
+  return new NextRequest(origin+'/api/personal/create', {
+    method:payload?'POST':'GET',
+    headers:{Origin:from,'Content-Type':'application/json',...(account?{Cookie:'nh_access='+account,'X-Personal-Account':users[account].id}:{})},
+    ...(payload?{body:JSON.stringify(payload)}:{}),
+  });
+}
+async function json(response:Response, status = 200) {
+  const text = await response.text();
+  assert.equal(response.status,status,text);
+  assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+  assert.doesNotMatch(text,/fixture-key-only/);
+  return JSON.parse(text);
+}
+const open = (link:string) => tryLink(new Request(origin+link),{params:Promise.resolve({token:link.split('/').at(-1)!})});
+
+test('template content validates, renders offline and passes every self-check for all five kinds', () => {
+  for (const k of kinds) {
+    const {content,problems} = validateContent(k,draftContent(k,'제주 감귤 수제 잼 <script>alert(1)</script> & 선물세트'));
+    assert.deepEqual(problems,[],k);
+    const html = renderCreation(k,content);
+    assert.deepEqual(checkHtml(k,html).filter(c=>!c.ok),[],k);
+    assert.doesNotMatch(html,/<script>alert/,'user text is escaped in '+k);
+  }
+  // 깨진 AI 결과는 문제 목록으로 돌아와 수정 요청에 쓰인다.
+  const broken = validateContent('shop',{brand:'',products:[{name:'잼'}]});
+  assert.ok(broken.problems.length>0);
+  assert.deepEqual(parseJson('설명입니다 ```json\n{"a":1}\n``` 끝'),{a:1});
+  assert.equal(parseJson('형식 없음'),null);
+  // 대비가 낮은 포스터 글자색은 자동으로 고친다.
+  const poster = draftContent('poster','대비 확인') as Record<string,unknown>;
+  const fixed = validateContent('poster',{...poster,palette:{background:'#777777',foreground:'#787878',accent:'#000000'}});
+  assert.deepEqual(fixed.problems,[]);
+  assert.ok(fixed.fixes.length>0);
+  assert.ok(previewPolicy.startsWith('sandbox allow-scripts'));
+  assert.match(previewPolicy,/connect-src 'none'/);
+  assert.doesNotMatch(previewPolicy,/allow-same-origin|allow-forms/);
+});
+
+test('one-click creation is idempotent, verifies and repairs AI output, falls back across providers and isolates trial links', async () => {
+  const database = new PGlite();
+  const g = globalThis as typeof globalThis & {nhPool?:unknown};
+  const previous = {pool:g.nhPool,fetch:g.fetch,now:Date.now,env:Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]))};
+  // 요청 속도 제한(분당 6회)을 시험마다 비우려고 시계를 앞으로 민다.
+  let skew = 0;
+  const tick = () => { skew += 61_000; };
+  Date.now = () => previous.now() + skew;
+  const calls:Array<{provider:Provider;kind:string}> = [];
+  const replies:Partial<Record<Provider,Array<string|number>>> = {};
+  let stall:((signal:AbortSignal)=>void)|null = null;
+  try {
+    await database.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE nh_web;');
+    await database.exec(await readFile('db/dashboard.sql','utf8'));
+    g.nhPool = {query:(sql:string,params:unknown[])=>database.query(sql,params)};
+    Object.assign(process.env,env);
+    await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.friend.id,JSON.stringify({scope:'personal',status:'approved',email:users.friend.email})]);
+    await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.viewer.id,JSON.stringify({scope:'business',status:'approved',email:users.viewer.email})]);
+    g.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      if (url.origin === env.SUPABASE_URL) {
+        const user = users[headers.get('Authorization')?.slice(7) as Account];
+        return user ? Response.json({...user,email_confirmed_at:'2026-11-19T00:00:00Z'}) : new Response(null,{status:401});
+      }
+      const provider = (Object.keys(hosts) as Provider[]).find(id=>hosts[id]===url.hostname);
+      assert.ok(provider,'only approved AI hosts are called: '+url.hostname);
+      const payload = JSON.parse(String(init?.body));
+      const prompt = JSON.stringify(payload);
+      calls.push({provider,kind:/"kind"|쇼핑몰/.test(prompt)?'create':'other'});
+      if (stall) {
+        const signal = init!.signal!;
+        stall(signal);
+        return await new Promise<Response>((_r,reject)=>signal.aborted?reject(signal.reason):signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+      }
+      const next = replies[provider]?.shift();
+      if (typeof next === 'number') return Response.json({error:{message:'upstream fixture-key-only'}},{status:next});
+      const text = next ?? '{}';
+      if (provider==='openai') return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]});
+      if (provider==='anthropic') return Response.json({stop_reason:'end_turn',content:[{type:'text',text}]});
+      return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text}]}}]});
+    };
+    const create = (account:Account, kind:CreateKind, source:string, requestId:string = randomUUID(), brief = '제주 감귤로 만든 수제 잼 쇼핑몰') =>
+      act(request(account,{action:'create',requestId,kind,brief,source}));
+    const count = async () => Number((await database.query<{n:string}>("SELECT count(*) AS n FROM nh_documents WHERE kind='personal-creation'")).rows[0].n);
+
+    // 권한·출처 경계
+    await json(await list(request()),401);
+    await json(await list(request('viewer')),403);
+    await json(await act(request('owner',{action:'create'},'https://elsewhere.example.invalid')),403);
+    await json(await create('owner','shop','draft','not-a-uuid'),400);
+    await json(await act(request('owner',{action:'create',requestId:randomUUID(),kind:'casino',brief:'아무거나 만들기',source:'draft'})),400);
+    await json(await create('owner','shop','draft',randomUUID(),'잼'),400);
+    await json(await create('owner','shop','jev'),400);
+    assert.equal(await count(),0);
+    tick();
+
+    // 1. AI 없이 기본 초안: 다섯 종류 모두 한 번에 결과·시범 링크까지.
+    const made:Record<string,{id:string;link:string;version:number}> = {};
+    for (const k of kinds) {
+      const result = await json(await create('owner',k,'draft'));
+      assert.equal(result.status,'ready',k+': '+result.error);
+      assert.match(result.link,/^\/try\/[A-Za-z0-9_-]{32}$/);
+      assert.ok(result.checks.every((c:{ok:boolean})=>c.ok));
+      assert.equal(result.source,'draft');
+      if (k==='poster') assert.ok(result.imagePrompt.length>0);
+      if (k==='motion') assert.ok(result.videoPrompt.length>0);
+      made[k] = result;
+      if (k==='app') tick();
+      const page = await open(result.link);
+      assert.equal(page.status,200);
+      assert.equal(page.headers.get('Content-Security-Policy'),previewPolicy);
+      assert.equal(page.headers.get('X-Robots-Tag'),'noindex, nofollow');
+      assert.equal(page.headers.get('Referrer-Policy'),'no-referrer');
+      assert.equal(page.headers.get('Cache-Control'),'private, no-store');
+      assert.match(await page.text(),/^<!DOCTYPE html>/);
+    }
+    tick();
+    assert.equal(calls.length,0,'draft mode never calls AI');
+    assert.equal(await count(),5);
+
+    // 2. 같은 요청 ID를 다시 보내면 새로 만들지 않고 같은 결과를 돌려준다.
+    const shopId = made.shop.id;
+    const again = await json(await create('owner','shop','draft',shopId));
+    assert.equal(again.id,shopId);
+    assert.equal(again.link,made.shop.link);
+    assert.equal(await count(),5);
+
+    // 3. 만드는 중인 같은 요청은 409, 멈춘(6분 초과) 요청은 이어서 만든다.
+    const runningId = randomUUID();
+    await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-creation',$1,$2)",[users.owner.id+':'+runningId,
+      JSON.stringify({ownerId:users.owner.id,kind:'landing',brief:'x',title:'만드는 중',source:'draft',status:'running',html:'',checks:[],rounds:0,error:'',token:null,expiresAt:null,imagePrompt:'',videoPrompt:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),version:1})]);
+    await json(await create('owner','landing','draft',runningId),409);
+    await database.query("UPDATE nh_documents SET updated=now()-interval '7 minutes' WHERE id=$1",[users.owner.id+':'+runningId]);
+    const resumed = await json(await create('owner','landing','draft',runningId));
+    assert.equal(resumed.status,'ready');
+    assert.equal(resumed.version,3,'same record re-taken, then finished');
+    assert.equal(await count(),6);
+    tick();
+
+    // 4. 연결된 AI가 없으면 실패를 저장하고, 키를 연결한 뒤 같은 요청을 다시 보내면 같은 기록 하나가 완성된다.
+    const retryId = randomUUID();
+    const noKey = await json(await create('owner','shop','auto',retryId),409);
+    assert.match(noKey.error,/연결된 AI가 없습니다/);
+    assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===retryId).status,'failed');
+    for (const provider of ['openai','anthropic'] as const)
+      await json(await configure(new NextRequest(origin+'/api/personal/ai/providers',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'nh_access=owner','X-Personal-Account':users.owner.id},
+        body:JSON.stringify({action:'save',provider,model:provider+'-fixture',apiKey:'owner-'+provider+'-fixture-key-only'})})));
+    const providers = (await json(await list(request('owner')))).providers;
+    assert.deepEqual(providers.map((p:{id:string})=>p.id).sort(),['anthropic','openai']);
+    assert.doesNotMatch(JSON.stringify(providers),/fixture-key-only/);
+    // 첫 응답은 깨진 JSON → 수정 요청 1회 → 통과.
+    replies.openai = ['죄송하지만 형식을 맞추지 못했습니다',JSON.stringify(draftContent('shop','제주 감귤 잼'))];
+    const repaired = await json(await create('owner','shop','auto',retryId));
+    assert.equal(repaired.status,'ready',repaired.error);
+    assert.equal(repaired.id,retryId);
+    assert.equal(repaired.source,'openai');
+    assert.equal(repaired.rounds,2);
+    assert.equal(calls.length,2);
+    assert.equal(await count(),7,'retry after failure keeps one record');
+    tick();
+
+    // 5. 고른 제공자가 한도 초과(429)면 연결된 다음 제공자로 이어서 만든다.
+    replies.openai = [429];
+    replies.anthropic = [JSON.stringify(draftContent('landing','세무 상담'))];
+    const fallback = await json(await create('owner','landing','openai'));
+    assert.equal(fallback.status,'ready',fallback.error);
+    assert.equal(fallback.source,'anthropic');
+    // 6. 세 번 모두 검증을 통과하지 못하면 422, 기록은 실패로 남는다(정상 결과로 꾸미지 않는다).
+    replies.anthropic = ['{}','{}','{}'];
+    replies.openai = [500];
+    const bad = await json(await create('owner','app','anthropic'),422);
+    assert.match(bad.error,/검증을 통과하지 못했습니다/);
+    // 7. 선택한 AI가 연결되어 있지 않으면 거절한다.
+    await json(await create('owner','app','gemini'),409);
+    tick();
+
+    // 8. 요청이 취소되면(창 닫기 등) 진행 중인 AI 요청도 멈추고 실패로 남는다.
+    const controller = new AbortController();
+    stall = () => controller.abort();
+    const cancelledId = randomUUID();
+    const cancelled = await act(new NextRequest(origin+'/api/personal/create',{method:'POST',signal:controller.signal,
+      headers:{Origin:origin,'Content-Type':'application/json',Cookie:'nh_access=owner','X-Personal-Account':users.owner.id},
+      body:JSON.stringify({action:'create',requestId:cancelledId,kind:'poster',brief:'플리마켓 포스터',source:'auto'})}));
+    assert.notEqual(cancelled.status,200);
+    stall = null;
+    assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===cancelledId).status,'failed');
+    tick();
+
+    // 9. 공유 끄기·다시 만들기·만료·삭제는 버전으로 보호되고 이전 링크는 바로 막힌다.
+    const shop = (await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===shopId);
+    await json(await act(request('owner',{action:'unshare',id:shopId,version:shop.version-1})),409);
+    const off = await json(await act(request('owner',{action:'unshare',id:shopId,version:shop.version})));
+    assert.equal(off.link,null);
+    assert.equal((await open(made.shop.link)).status,404);
+    const on = await json(await act(request('owner',{action:'share',id:shopId,version:off.version})));
+    assert.notEqual(on.link,made.shop.link);
+    assert.equal((await open(on.link)).status,200);
+    await database.query("UPDATE nh_documents SET data=jsonb_set(data,'{expiresAt}',to_jsonb((now()-interval '1 minute')::text)) WHERE id=$1",[users.owner.id+':'+shopId]);
+    assert.equal((await open(on.link)).status,404,'expired link');
+    assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===shopId).link,null);
+    assert.equal((await open('/try/short')).status,404);
+    assert.equal((await open('/try/'+'A'.repeat(32))).status,404);
+
+    // 10. 다른 사용자는 남의 결과를 보거나 바꿀 수 없다(같은 요청 ID여도 각자의 기록).
+    assert.deepEqual((await json(await list(request('friend')))).creations,[]);
+    await json(await act(request('friend',{action:'remove',id:made.app.id,version:made.app.version})),409);
+    const friendSame = await json(await create('friend','app','draft',made.app.id,'동네 헬스장 수업 앱'));
+    assert.equal(friendSame.status,'ready');
+    assert.notEqual(friendSame.link,made.app.link);
+    assert.equal((await json(await list(request('owner')))).creations.filter((c:{id:string})=>c.id===made.app.id).length,1);
+    const removed = await json(await act(request('owner',{action:'remove',id:made.app.id,version:made.app.version})));
+    assert.deepEqual(removed,{removed:true});
+    assert.equal((await open(made.app.link)).status,404);
+    assert.equal((await json(await list(request('friend')))).creations.length,1,'friend record untouched');
+
+    // 11. 같은 계정 분당 6회 넘는 만들기 요청은 429.
+    tick();
+    for (let i=0;i<6;i++) await create('friend','poster','draft');
+    await json(await create('friend','poster','draft'),429);
+  } finally {
+    g.nhPool = previous.pool;
+    g.fetch = previous.fetch;
+    Date.now = previous.now;
+    for (const [key,value] of Object.entries(previous.env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await database.close();
+  }
+});
