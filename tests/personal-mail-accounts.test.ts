@@ -69,3 +69,95 @@ test('자동 캘린더 규칙은 기본 꺼짐·소급 금지·모호성 검토�
   assert.equal(retry.action === 'create' && retry.eventId, created.eventId);
   assert.equal(Object.keys(created).sort().join(), 'action,end,eventId,key,start,timeZone,title');
 });
+
+test('자동 캘린더 규칙은 달력에 없는 날짜와 없거나 잘못된 메일 날짜를 등록하지 않는다', () => {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const rule: CalendarRule = {enabled: true, activatedAt: '2026-11-29T00:00:00Z', ownerId: 'o', accountId: 'g1', calendarId: 'primary',
+    senders: ['@partner.invalid'], timeZone: 'Asia/Seoul'};
+  const message = {id: 'm1', from: 'pm@partner.invalid', subject: '미팅', date: '2026-11-29T10:00:00Z', labelIds: ['INBOX']};
+  const mail = (body: string, over = {}) => ({accountId: 'g1', ownerId: 'o', message: {...message, ...over}, body});
+  const ambiguous = {action: 'review', reason: 'ambiguous'};
+  assert.deepEqual(evaluateRule(rule, mail('2027-02-30 10:00'), now), ambiguous);
+  assert.deepEqual(evaluateRule(rule, mail('2027-02-29 10:00'), now), ambiguous);
+  assert.deepEqual(evaluateRule(rule, mail('2027년 2월 29일 오전 10시'), now), ambiguous);
+  assert.deepEqual(evaluateRule(rule, mail('2027-04-31 10:00'), now), ambiguous);
+  assert.deepEqual(evaluateRule(rule, mail('2027-13-01 10:00'), now), ambiguous);
+  const leap = evaluateRule(rule, mail('2028-02-29 10:00'), now);
+  assert.equal(leap.action === 'create' && leap.start, '2028-02-29T01:00:00.000Z');
+  const leapKo = evaluateRule(rule, mail('2028년 2월 29일 오전 10시'), now);
+  assert.equal(leapKo.action === 'create' && leapKo.start, '2028-02-29T01:00:00.000Z');
+  const midnight = evaluateRule(rule, mail('2027-01-01 00:00'), now);
+  assert.equal(midnight.action === 'create' && midnight.start, '2026-12-31T15:00:00.000Z');
+  const utc = evaluateRule({...rule, timeZone: 'UTC'}, mail('2027-03-01 00:00'), now);
+  assert.equal(utc.action === 'create' && utc.start, '2027-03-01T00:00:00.000Z');
+  const skipped = {action: 'skip', reason: 'before-activation'};
+  assert.deepEqual(evaluateRule(rule, mail('2027-01-05 10:00', {date: ''}), now), skipped);
+  assert.deepEqual(evaluateRule(rule, mail('2027-01-05 10:00', {date: 'not-a-date'}), now), skipped);
+  assert.deepEqual(evaluateRule(rule, mail('2027-01-05 10:00', {date: undefined}), now), skipped);
+  assert.equal(evaluateRule(rule, mail('2027-01-05 10:00'), now).action, 'create');
+});
+
+test('자동 캘린더 규칙은 명시 오프셋을 지키고 잘못된 시각·오프셋은 등록하지 않는다', () => {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const rule: CalendarRule = {enabled: true, activatedAt: '2026-11-29T00:00:00Z', ownerId: 'o', accountId: 'g1', calendarId: 'primary',
+    senders: ['@partner.invalid'], timeZone: 'Asia/Seoul'};
+  const utcRule: CalendarRule = {...rule, timeZone: 'UTC'};
+  const message = {id: 'm1', from: 'pm@partner.invalid', subject: '\ubbf8\ud305', date: '2026-11-29T10:00:00Z', labelIds: ['INBOX']};
+  const mail = (body: string) => ({accountId: 'g1', ownerId: 'o', message, body});
+  const start = (r: CalendarRule, body: string) => {const d = evaluateRule(r, mail(body), now); return d.action === 'create' ? d.start : d;};
+  // 명시 Z/오프셋은 규칙 시간대보다 우선한다.
+  assert.equal(start(rule, '2027-03-10T10:00Z'), '2027-03-10T10:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10T10:00:00Z'), '2027-03-10T10:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10T10:00:00.000Z'), '2027-03-10T10:00:00.000Z');
+  assert.equal(start(utcRule, '2027-03-10T10:00:00+09:00'), '2027-03-10T01:00:00.000Z');
+  assert.equal(start(utcRule, '2027-03-10T10:00+0900'), '2027-03-10T01:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10T10:00:00-05:00'), '2027-03-10T15:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10T23:30:00+09:00'), '2027-03-10T14:30:00.000Z');
+  assert.equal(start(utcRule, '2027-01-01T00:30+09:00'), '2026-12-31T15:30:00.000Z');
+  // 오프셋 없는 표현은 규칙 시간대 fallback, 공백 뒤 시간 범위는 오프셋이 아니다.
+  assert.equal(start(rule, '2027-03-10 10:00'), '2027-03-10T01:00:00.000Z');
+  assert.equal(start(utcRule, '2027-03-10 10:00'), '2027-03-10T10:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10 10:00-11:00 \ud68c\uc758'), '2027-03-10T01:00:00.000Z');
+  // 공백 구분 시각에도 숫자 오프셋(공백 유무)·UTC/GMT/KST 표기를 적용한다. 붙은 음수(-HH:MM)는 시간 범위로 보존한다.
+  assert.equal(start(rule, '2027-04-10 18:00 +05:30'), '2027-04-10T12:30:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00+05:30'), '2027-04-10T12:30:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 +0530'), '2027-04-10T12:30:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 -05:00'), '2027-04-10T23:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10T18:00 -05:00'), '2027-04-10T23:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 UTC'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 GMT, \ud68c\uc758'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(utcRule, '2027-04-10 18:00 KST'), '2027-04-10T09:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00Z'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10T18:00+09:00.'), '2027-04-10T09:00:00.000Z');
+  assert.equal(start(utcRule, '2027-03-10 10:00-11:00'), '2027-03-10T10:00:00.000Z');
+  assert.equal(start(rule, '2027-03-10 10:00 - 11:00'), '2027-03-10T01:00:00.000Z');
+  // 잘못된 시각·오프셋·달력 날짜는 검토로 보낸다.
+  const ambiguous = {action: 'review', reason: 'ambiguous'};
+  for (const body of ['2027-03-10 24:00', '2027-03-10 25:00', '2027-03-10 10:60', '2027-03-10T10:00:61Z', '2027-03-10T10:00+15:00',
+    '2027-03-10T10:00+09:60', '2027-03-10T10:00+9', '2027-03-10T10:00+09:0', '2027\ub144 3\uc6d4 10\uc77c \uc624\ud6c4 13\uc2dc', '2027\ub144 3\uc6d4 10\uc77c \uc624\uc804 10\uc2dc 75\ubd84',
+    '2027-02-30T10:00Z', '2027-03-10T10:00Z \ub610\ub294 2027-03-11T10:00Z', '2027-03-10T10:00Z 2027-03-10 19:00',
+    '2027-04-10T18:00+09:00extra', '2027-04-10T18:00+09', '2027-04-10 18:00 +09', '2027-04-10 18:00 +9', '2027-04-10 18:00+0900x', '2027-04-10 18:00 +09:001',
+    '2027-04-10 18:00 UTC+9', '2027-04-10 18:00 GMT+05:30', '2027-04-10 18:00 KST+09:00', '2027-04-10T18:00Zulu', '2027-04-10 18:00 +15:00']) {
+    assert.deepEqual(evaluateRule(rule, mail(body), now), ambiguous, body);
+  }
+  // 연속 수평 공백·괄호·소문자 표기도 명확하면 해석한다. 시간대가 아닌 괄호·단어는 규칙 시간대를 유지한다.
+  assert.equal(start(rule, '2027-04-10 18:00  +05:30'), '2027-04-10T12:30:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00\t\tUTC'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(utcRule, '2027-04-10 18:00 (KST)'), '2027-04-10T09:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00  (UTC) 회의'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 (GMT)'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 (+05:30)'), '2027-04-10T12:30:00.000Z');
+  assert.equal(start(utcRule, '2027-04-10 18:00 kst'), '2027-04-10T09:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 utc'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10T18:00z'), '2027-04-10T18:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 (회의실 A)'), '2027-04-10T09:00:00.000Z');
+  assert.equal(start(rule, '2027-04-10 18:00 Zoom'), '2027-04-10T09:00:00.000Z');
+  for (const body of ['2027-04-10 18:000', '2027-04-10 18:00:000', '2027-04-10 18:00:00.0012345678901', '2027-04-10 18:00:5',
+    '2027-04-10 18:00  +9', '2027-04-10 18:00\t+09', '2027-04-10 18:00 (+9)', '2027-04-10 18:00 (KST', '2027-04-10 18:00 (UTC+9)',
+    '2027-04-10 18:00  kst+9', '2027-04-10 18:00 (+09:00x)']) {
+    assert.deepEqual(evaluateRule(rule, mail(body), now), ambiguous, body);
+  }
+  // 같은 메일 재평가는 같은 이벤트 ID(재시도·동시 실행 중복 방지의 기반)를 낸다.
+  const a = evaluateRule(rule, mail('2027-03-10T10:00Z'), now), b = evaluateRule(rule, mail('2027-03-10T10:00Z'), now);
+  assert.equal(a.action === 'create' && b.action === 'create' && a.eventId === b.eventId, true);
+});

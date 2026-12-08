@@ -433,7 +433,7 @@
         return matches.length?'<section class="workbench-plan-items"><h3>'+label+' '+matches.length+'개</h3>'+matches.map(card).join('')+'</section>':'';
       }).join('');
       preview.hidden=false;
-      note.textContent=rows.length+'개 제안을 정리했습니다. 확인 후 등록할 항목을 선택하세요.';
+      note.textContent=rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. 확인 후 등록할 항목을 선택하세요.';
       preview.querySelector('input[type=checkbox]').focus({preventScroll:true});
     }catch(error){note.textContent=error.message;}
   }
@@ -558,6 +558,8 @@
     const submitted=planPanel?[...planPanel.querySelectorAll('[data-form="import-plan"] [data-weekly-plan-item]')]
       .filter(row=>row.querySelector('[name=item]').checked):[];
     running=true;
+    const planNote=planPanel?.querySelector('[data-weekly-plan-status]');
+    if(planNote)planNote.textContent='선택한 '+submitted.length+'개 항목을 등록하는 중입니다.';
     root.setAttribute('aria-busy','true');
     root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=true;});
     try{
@@ -574,7 +576,7 @@
     }catch(error){
       if(!signal.aborted){
         const notice=input.action==='import-plan'&&root.querySelector('[data-weekly-plan-status]');
-        if(notice)notice.textContent=error.message;
+        if(notice)notice.textContent=error.message+' 선택과 수정 내용은 그대로 두었습니다. 같은 내용 그대로 다시 승인·등록하면 이 프로젝트에 이미 등록된 같은 항목은 건너뜁니다.';
         else status(error.message);
         root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
       }

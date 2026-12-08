@@ -72,7 +72,34 @@ export type RuleDecision =
   | {action: 'create'; key: string; eventId: string; title: string; start: string; end: string; timeZone: string};
 
 const relative = /(내일|모레|다음\s?주|이번\s?주|오늘|tomorrow|next week|tonight)/i;
-const iso = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/g;
+// 초·소수초와 명시 시간대(Z·UTC/GMT/KST·±HH:MM, T·공백 구분 모두)를 함께 읽는다. 공백 구분 시각에 붙은 '10:00-11:00'은 시간 범위라 오프셋으로 보지 않는다.
+const iso = /(\d{4})-(\d{2})-(\d{2})([ T])(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?/g;
+// 시각 바로 뒤 시간대 꼬리. 시간대 앞 연속 공백·탭과 괄호 표기((KST), (+09:00)), 소문자 표기를 읽는다.
+// 형식이 틀리거나 뒤에 문자·숫자가 이어지면 '!'(검토)로 보낸다. 시간대가 아닌 단어·괄호는 ''(규칙 시간대)이다.
+function zoneAfter(rest: string, sep: string) {
+  const end = '(?![A-Za-z0-9_])';
+  // 18:000·18:00:000·18:00:5·10자리 이상 소수초처럼 시각 뒤에 숫자가 이어지는 불가능한 시각은 검토로 보낸다.
+  if (/^[:.]?\d/.test(rest)) return '!';
+  if (/^[Zz]/.test(rest)) return new RegExp(`^[Zz]${end}`).test(rest) ? 'Z' : '!';
+  const gap = /^[ \t]*/.exec(rest)![0];
+  const paren = rest[gap.length] === '(';
+  const tail = rest.slice(gap.length + (paren ? 1 : 0));
+  let zone = '', used = 0;
+  const word = new RegExp(`^(UTC|GMT|KST|Z)${end}(\\s*[+-]\\d)?`, 'i').exec(tail);
+  if (word && (gap || paren || word[1].toUpperCase() !== 'Z')) {
+    if (word[2]) return '!';
+    [zone, used] = [word[1].toUpperCase() === 'KST' ? '+09:00' : 'Z', word[1].length];
+  } else {
+    const num = /^([+-])\d/.exec(tail);
+    // 공백 구분 시각에 붙은 음수(10:00-11:00)는 기존처럼 시간 범위로 보고 규칙 시간대를 쓴다.
+    if (!num || (sep === ' ' && !gap && !paren && num[1] === '-')) return '';
+    const off = new RegExp(`^([+-])(\\d{2}):?(\\d{2})${end}`).exec(tail);
+    if (!off) return '!';
+    [zone, used] = [`${off[1]}${off[2]}:${off[3]}`, off[0].length];
+  }
+  // 괄호로 연 시간대는 바로 닫혀야 한다((KST, (+09:00x) → 검토).
+  return paren && tail[used] !== ')' ? '!' : zone;
+}
 const korean = /(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일\s*(?:\([^)]{1,3}\)\s*)?(오전|오후)?\s*(\d{1,2})시(?:\s*(\d{1,2})분)?/g;
 
 function offsetOf(timeZone: string) {
@@ -83,13 +110,14 @@ function offsetOf(timeZone: string) {
 
 function explicitTimes(text: string) {
   const found = new Set<string>();
-  for (const m of text.matchAll(iso)) found.add(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}`);
+  for (const m of text.matchAll(iso)) found.add(`${m[1]}-${m[2]}-${m[3]}T${m[5]}:${m[6]}:${m[7] ?? '00'}${zoneAfter(text.slice(m.index + m[0].length), m[4])}`);
   for (const m of text.matchAll(korean)) {
-    let hour = Number(m[5]);
+    // '오후 13시'처럼 오전/오후와 맞지 않는 시는 범위 밖 값(99)으로 두어 검토로 보낸다.
+    let hour = m[4] && Number(m[5]) > 12 ? 99 : Number(m[5]);
     if (m[4] === '오후' && hour < 12) hour += 12;
     if (m[4] === '오전' && hour === 12) hour = 0;
     const pad = (v: string | number) => String(v).padStart(2, '0');
-    found.add(`${m[1]}-${pad(m[2])}-${pad(m[3])}T${pad(hour)}:${pad(m[6] ?? 0)}`);
+    found.add(`${m[1]}-${pad(m[2])}-${pad(m[3])}T${pad(hour)}:${pad(m[6] ?? 0)}:00`);
   }
   return [...found];
 }
@@ -106,7 +134,8 @@ export function evaluateRule(rule: CalendarRule | undefined, mail: {accountId: s
   if (rule.ownerId !== mail.ownerId || rule.accountId !== mail.accountId) return {action: 'skip', reason: 'other-account'};
   const offset = offsetOf(rule.timeZone);
   if (!offset || rule.calendarId !== 'primary' || !rule.senders.length) return {action: 'review', reason: 'invalid-rule'};
-  if (Date.parse(mail.message.date) < Date.parse(rule.activatedAt)) return {action: 'skip', reason: 'before-activation'};
+  // 없거나 잘못된 메일 날짜(NaN)는 활성화 이후를 증명하지 못하므로 등록하지 않는다.
+  if (!(Date.parse(mail.message.date) >= Date.parse(rule.activatedAt))) return {action: 'skip', reason: 'before-activation'};
   const sender = (mail.message.from.match(/<([^>]+)>/)?.[1] ?? mail.message.from).trim().toLowerCase();
   const senderOk = rule.senders.some(s => s.toLowerCase() === sender || (s.startsWith('@') && sender.endsWith(s.toLowerCase())));
   const labelOk = !rule.labels?.length || rule.labels.some(label => mail.message.labelIds?.includes(label));
@@ -116,8 +145,16 @@ export function evaluateRule(rule: CalendarRule | undefined, mail: {accountId: s
   const times = explicitTimes(text);
   if (!times.length) return {action: 'review', reason: relative.test(text) ? 'ambiguous' : 'no-date'};
   if (times.length > 1) return {action: 'review', reason: 'ambiguous'};
-  const start = new Date(times[0] + ':00' + offset);
-  if (!Number.isFinite(start.getTime())) return {action: 'review', reason: 'ambiguous'};
+  // 명시 시간대가 있으면 그것을, 없으면 규칙 시간대를 쓴다. 형식이 틀린 오프셋(+9, +09:0, +15:00)은 오등록 대신 검토로 보낸다.
+  const p = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:(Z)|([+-])(\d{2}):?(\d{2}))?$/.exec(times[0]);
+  if (!p || Number(p[4]) > 23 || Number(p[5]) > 59 || Number(p[6]) > 59 || (p[8] && (Number(p[9]) > 14 || Number(p[10]) > 59 || Number(p[9]) * 60 + Number(p[10]) > 840)))
+    return {action: 'review', reason: 'ambiguous'};
+  const zone = p[7] ? 'Z' : p[8] ? `${p[8]}${p[9]}:${p[10]}` : offset;
+  const start = new Date(`${p[1]}-${p[2]}-${p[3]}T${p[4]}:${p[5]}:${p[6]}${zone}`);
+  // 2/30·평년 2/29처럼 달력에 없는 날짜는 Date가 다음 달로 굴리므로 연·월·일 왕복 비교로 걸른다.
+  const [y, mo, d] = [p[1], p[2], p[3]].map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (!Number.isFinite(start.getTime()) || day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return {action: 'review', reason: 'ambiguous'};
   if (start.getTime() <= now) return {action: 'skip', reason: 'past'};
   const minutes = Math.min(Math.max(rule.durationMinutes ?? 60, 15), 480);
   const end = new Date(start.getTime() + minutes * 60_000);
