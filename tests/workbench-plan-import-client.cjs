@@ -121,7 +121,7 @@ async function scenario(page,tag,width,theme){
   if(name==='WebKit'&&!fs.existsSync(type.executablePath())){console.log('WebKit not installed: skipped');continue;}
   const browser=await type.launch({headless:true,...(name==='Chromium'&&!fs.existsSync(type.executablePath())?{channel:'chrome'}:{})});
   try{
-   for(const [width,colorScheme,mobile] of [[390,'dark',true],[1440,'light',false]]){
+   for(const [width,colorScheme,mobile] of [[320,'light',true],[390,'dark',true],[1440,'light',false]]){
     const context=await browser.newContext({viewport:{width,height:870},colorScheme,isMobile:name==='Chromium'?mobile:undefined,hasTouch:mobile,deviceScaleFactor:mobile?2:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
     await context.addInitScript(theme=>{try{localStorage.setItem('nuri-one-theme',theme);}catch{}},colorScheme);
     const page=await context.newPage();

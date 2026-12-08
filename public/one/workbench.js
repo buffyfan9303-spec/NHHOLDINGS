@@ -385,16 +385,22 @@
     return rows.map((row,index)=>{
       if((row?.kind!=='task'&&row?.kind!=='schedule')||typeof row.title!=='string'||!row.title.trim()||row.title.length>160||
         (row.detail!=null&&(typeof row.detail!=='string'||row.detail.length>1000))||
-        (row.dueOn!=null&&row.dueOn!==''&&(typeof row.dueOn!=='string'||!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(row.dueOn)||
-          !Number.isFinite(Date.parse(row.dueOn+'T00:00:00Z'))||new Date(row.dueOn+'T00:00:00Z').toISOString().slice(0,10)!==row.dueOn))||
         (row.dueTime!=null&&row.dueTime!==''&&(typeof row.dueTime!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.dueTime)))){
-        throw Error((index+1)+'번째 항목의 제목·유형·날짜·시간을 확인해 주세요.');
+        throw Error((index+1)+'번째 항목의 제목·유형·시간을 확인해 주세요.');
+      }
+      // 존재하지 않는 날짜(예: 2월 30일)는 답변 전체를 막지 않고 그 항목만 날짜 보류로 남긴다.
+      // 날짜를 비운 채 할 일로 등록되지 않도록 보류 표시는 사용자가 유효한 날짜를 넣을 때까지 등록을 막는다.
+      const date=row.dueOn??'';
+      if(date!==''&&(typeof date!=='string'||!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)||
+        !Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)){
+        return {...row,dueOn:'',held:'원문 날짜 '+String(date).slice(0,20)+'는 없는 날짜입니다'};
       }
       return row;
     });
   }
 
-  function planItemWhen(item){
+  function planItemWhen(item,held){
+    if(held)return '날짜 보류';
     const date=[item.dueOn,item.dueTime].filter(Boolean).join(' ');
     return date||(item.kind==='schedule'?'날짜 필요':'마감일 없음');
   }
@@ -415,11 +421,16 @@
     try{
       const rows=parseWeeklyPlan(form.elements.answer.value);
       const min=dates.nextStart<today()?today():dates.nextStart;
+      // 가져올 수 있는 기간 밖 날짜도 보류로 표시한다. 입력의 min/max가 등록을 막고, 이유는 미리보기에서 바로 보인다.
+      rows.forEach(row=>{
+        if(!row.held&&row.dueOn&&(row.dueOn<min||row.dueOn>dates.nextEnd))row.held=row.dueOn+'는 가져올 수 있는 기간('+min+' – '+dates.nextEnd+') 밖입니다';
+      });
       const card=(row,index)=>{
         const editor='weekly-plan-'+row.kind+'-'+index;
-        return '<div class="workbench-plan-item" data-weekly-plan-item data-plan-kind="'+row.kind+'">'+
+        return '<div class="workbench-plan-item" data-weekly-plan-item data-plan-kind="'+row.kind+'"'+(row.held?' data-plan-held':'')+'>'+
         '<label class="workbench-check"><input type="checkbox" name="item"><span data-plan-title>'+esc(row.title)+'</span></label>'+
-        '<small data-plan-when>'+esc(planItemWhen(row))+'</small>'+
+        '<small data-plan-when>'+esc(planItemWhen(row,row.held))+'</small>'+
+        (row.held?'<p class="workbench-plan-held" data-plan-held-note>'+esc(row.held)+'. 날짜를 고치거나 선택하지 마세요.</p>':'')+
         '<button type="button" class="workbench-quiet" aria-expanded="false" aria-controls="'+editor+'" data-action="plan-edit">항목 수정</button>'+
         '<div class="personal-form workbench-plan-fields" id="'+editor+'" hidden>'+
         '<label>제목<input name="title" maxlength="160" value="'+esc(row.title)+'"></label>'+
@@ -433,7 +444,8 @@
         return matches.length?'<section class="workbench-plan-items"><h3>'+label+' '+matches.length+'개</h3>'+matches.map(card).join('')+'</section>':'';
       }).join('');
       preview.hidden=false;
-      note.textContent=rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. 확인 후 등록할 항목을 선택하세요.';
+      const held=rows.filter(row=>row.held).length;
+      note.textContent=rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. '+(held?'날짜 확인이 필요한 '+held+'개는 보류했습니다. ':'')+'확인 후 등록할 항목을 선택하세요.';
       preview.querySelector('input[type=checkbox]').focus({preventScroll:true});
     }catch(error){note.textContent=error.message;}
   }
@@ -935,10 +947,14 @@
     }
     const row=event.target.closest('[data-weekly-plan-item]');
     if(row){
+      const due=row.querySelector('[name=dueOn]');
+      if(event.target===due&&due.value&&due.validity.valid&&row.hasAttribute('data-plan-held')){
+        row.removeAttribute('data-plan-held');row.querySelector('[data-plan-held-note]')?.remove();
+      }
       const item=planItemFields(row);
       row.querySelector('[data-plan-title]').textContent=item.title.trim()||'제목 없음';
       const changed=item.kind!==row.dataset.planKind;
-      row.querySelector('[data-plan-when]').textContent=(changed?(item.kind==='schedule'?'일정으로 변경 · ':'할 일로 변경 · '):'')+planItemWhen(item);
+      row.querySelector('[data-plan-when]').textContent=(changed?(item.kind==='schedule'?'일정으로 변경 · ':'할 일로 변경 · '):'')+planItemWhen(item,row.hasAttribute('data-plan-held'));
     }
     if(!event.target.matches('[data-form="preview-plan"] textarea'))return;
     const panel=event.target.closest('[data-weekly-plan]');
@@ -960,7 +976,7 @@
       if(!fields.length){note.textContent='등록할 항목을 선택해 주세요.';return;}
       const items=fields.map(planItemFields);
       const invalid=items.findIndex((item,index)=>!item.title.trim()||(item.kind==='schedule'||item.dueTime)&&!item.dueOn||
-        !fields[index].querySelector('[name=dueOn]').validity.valid);
+        !fields[index].querySelector('[name=dueOn]').validity.valid||fields[index].hasAttribute('data-plan-held'));
       if(invalid>=0){
         note.textContent='선택한 항목의 제목과 날짜를 확인해 주세요. 날짜는 해당 주의 오늘 이후로 입력할 수 있습니다.';
         togglePlanEditor(fields[invalid].querySelector('[data-action=plan-edit]'),true);
