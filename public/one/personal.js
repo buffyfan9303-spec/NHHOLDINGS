@@ -26,7 +26,7 @@
     }
   };
   window.NuriMotion = {arrive};
-  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일 예약', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
+  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', create:'원클릭 만들기', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일 예약', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
   const guideViews = new Set(['getting-started','guide-connections','guide-help']);
   const guideTabs = [...document.querySelectorAll('[data-guide-link]')];
   const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
@@ -545,6 +545,7 @@
     if(view==='workbench'&&ready)void window.NuriWorkbench.mount();
     if(view==='connector-workflow'&&ready)void window.NuriConnectorWorkflow?.mount?.();
     if(view==='revenue'&&ready)void window.NuriPersonalRevenue?.mount?.();
+    if(view==='create'&&ready)void window.NuriPersonalCreate?.mount?.();
     if(visible==='sites'&&ready)void window.NuriPersonalSites?.mount?.();
     if(view==='files'&&ready) void window.NuriPersonalFiles?.mount?.();
     if(ready&&(view==='social'||view==='mail'))void window.NuriPersonalAutomation?.mount?.(view);
@@ -813,6 +814,7 @@
     window.NuriPersonalInbox?.suspend?.();
     window.NuriPersonalSites?.suspend?.();
     window.NuriPersonalRevenue?.suspend?.();
+    window.NuriPersonalCreate?.suspend?.();
     window.NuriConnectorWorkflow?.suspend?.();
     window.NuriPersonalAI?.suspend?.();
     window.NuriWorkbench?.suspend();

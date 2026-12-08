@@ -16,6 +16,7 @@
  <link rel="stylesheet" href="/one/personal-inbox.css">
  <link rel="stylesheet" href="/one/personal-ai.css">
  <link rel="stylesheet" href="/one/personal-sites.css">
+<link rel="stylesheet" href="/one/personal-create.css">
  <link rel="stylesheet" href="/one/workbench.css">
  <link rel="stylesheet" href="/one/connector-workflow.css">
  <link rel="stylesheet" href="/one/workspace.css">
@@ -75,6 +76,7 @@
    </nav>
    <nav class="personal-context" data-personal-context="sites" aria-label="사이트·수익" hidden>
     <a href="#sites" data-personal-link="sites">내 웹사이트</a>
+    <a href="#create" data-personal-link="create">원클릭 만들기</a>
     <a href="#revenue" data-personal-link="revenue">수익 대시보드</a>
     <a href="#stock-program" data-personal-link="stock-program">자동 주식 프로그램</a>
    </nav>
@@ -276,6 +278,7 @@
    </section>
    <section data-personal-view="mail" hidden aria-label="메일 예약"><div id="personal-mail-root"></div><div id="personal-inbox-root"></div></section>
    <section data-personal-view="files" hidden aria-label="비공개 저장소"><div id="personal-files-root"></div></section>
+   <section data-personal-view="create" hidden aria-labelledby="personal-create-title" id="personal-create-root" class="personal-create"></section>
    <section data-personal-view="revenue" hidden aria-label="수익 대시보드">
     <div class="personal-sheet">
      <form id="personal-revenue-period-form" class="personal-revenue-filter">
@@ -476,6 +479,7 @@
  </div>
  <script src="/one/personal-revenue.js" defer></script>
  <script src="/one/personal-sites.js" defer></script>
+<script src="/one/personal-create.js" defer></script>
  <script src="/one/personal-files.js" defer></script>
  <script src="/one/personal-automation.js" defer></script>
  <script src="/one/personal-inbox.js" defer></script>

@@ -1,0 +1,63 @@
+/* 원클릭 만들기: 선택 → 요청 → 한 번 누르기 → 결과·시범 링크. 위계는 결과가 가장 먼저 눈에 들어오도록 한다. */
+.personal-create {display:grid;gap:14px;min-width:0}
+.personal-create .personal-section-head h2 {margin:0;font-size:1.25rem}
+.personal-create .create-lead {margin:0;color:var(--muted);line-height:1.6;max-width:68ch}
+.create-form {display:grid;gap:14px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}
+.create-form[aria-busy="true"] {opacity:.86}
+.create-kinds {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:8px;margin:0;padding:0;border:0;min-width:0}
+.create-kinds legend {padding:0 0 8px;font-weight:650}
+.create-kind {position:relative;display:flex;gap:10px;align-items:flex-start;min-height:64px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--inset);cursor:pointer;transition:border-color .16s,background-color .16s,transform .16s}
+.create-kind:hover {border-color:var(--teal)}
+.create-kind:has(input:checked) {border-color:var(--teal);background:var(--teal-soft);box-shadow:inset 0 0 0 1px var(--teal)}
+.create-kind:active {transform:scale(.99)}
+.create-kind input {flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:var(--teal)}
+.create-kind span {display:grid;gap:2px;min-width:0}
+.create-kind strong {color:var(--ink)}
+.create-kind small {color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+.create-form > label {display:grid;gap:6px;font-weight:600;min-width:0}
+.create-form textarea,.create-form select {width:100%;min-height:44px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--inset);color:var(--ink);font:inherit;font-weight:400;line-height:1.55}
+.create-form textarea {resize:vertical;min-height:108px}
+.create-form select {appearance:none;-webkit-appearance:none;padding-inline-end:36px;background-image:linear-gradient(45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%),linear-gradient(-45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%);background-position:right 20px center,right 15px center;background-repeat:no-repeat;background-size:6px 6px}
+.create-submit {display:flex;justify-content:flex-end}
+.create-submit .btn {min-height:46px;padding-inline:22px}
+.create-form :disabled {cursor:progress}
+.create-status:empty {display:none}
+.create-status {margin:0;padding:10px 12px;border-radius:9px;border:1px solid var(--line);line-height:1.55;overflow-wrap:anywhere}
+.create-status[data-state="pending"] {border-color:var(--teal)}
+.create-status[data-state="pending"]::before {content:'';display:inline-block;width:8px;height:8px;margin-inline-end:8px;border-radius:50%;background:var(--teal);vertical-align:middle;animation:create-pulse 1.1s ease-in-out infinite}
+.create-status[data-state="done"] {border-color:var(--teal);background:var(--teal-soft)}
+.create-status[data-state="error"] {border-color:var(--danger);color:var(--danger)}
+@keyframes create-pulse {50% {opacity:.25;transform:scale(.7)}}
+[data-create-result]:empty {display:none}
+.create-card {display:grid;gap:10px;padding:14px 0;border-top:1px solid var(--line);min-width:0}
+.create-card.is-featured {padding:16px;border:1px solid var(--teal);border-radius:12px;background:var(--surface);animation:create-arrive .32s var(--ease-out,cubic-bezier(.2,.8,.2,1)) both}
+@keyframes create-arrive {from {opacity:0;transform:translateY(8px)}}
+.create-card-head {display:grid;gap:3px;min-width:0}
+.create-card h3,.create-card h4 {margin:0;font-size:1rem;overflow-wrap:anywhere}
+.create-card.is-featured h3 {font-size:1.12rem}
+.create-card h3:focus {outline:none}
+.create-meta {margin:0;color:var(--muted);font-size:.875rem;line-height:1.5;overflow-wrap:anywhere}
+.create-meta:empty {display:none}
+.create-error {margin:0;color:var(--danger);overflow-wrap:anywhere}
+.create-actions {display:flex;flex-wrap:wrap;gap:8px}
+.create-actions .btn {min-height:44px;text-decoration:none}
+.create-actions .create-remove {margin-inline-start:auto;color:var(--danger)}
+.create-label {margin:4px 0 0;font-weight:650;font-size:.9rem}
+.create-checks {display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.create-checks li {padding:4px 9px;border-radius:999px;border:1px solid var(--line);font-size:.8rem;color:var(--muted)}
+.create-checks li[data-ok="true"]::before {content:'✓ ';color:var(--teal);font-weight:700}
+.create-checks li[data-ok="false"] {border-color:var(--danger);color:var(--danger)}
+.create-prompt {display:grid;gap:6px;justify-items:start;min-width:0}
+.create-prompt pre {width:100%;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--inset);white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.875rem;line-height:1.55;max-height:220px;overflow:auto}
+.create-list-title {margin:8px 0 0;font-size:1rem}
+.create-list {display:grid;min-width:0}
+@media (max-width:480px) {
+ .create-form {padding:12px}
+ .create-kinds {grid-template-columns:minmax(0,1fr)}
+ .create-submit .btn {width:100%}
+ .create-actions .create-remove {margin-inline-start:0}
+}
+@media (prefers-reduced-motion:reduce) {
+ .create-kind,.create-card.is-featured {transition:none;animation:none}
+ .create-status[data-state="pending"]::before {animation:none}
+}
