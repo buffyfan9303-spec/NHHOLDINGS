@@ -333,6 +333,8 @@ export async function listCreations(actor:string){
   return {kinds:createKinds,providers,creations:rows.map(row=>view(row.id.slice(actor.length+1),row.data))};
 }
 
+// 직전 결과로 돌아가는 것은 그 결과가 자체 검사도 통과할 때만이다. 아니면 이전처럼 다음 AI로 넘어간다.
+const publishable=(k:CreateKind,content:CreateContent)=>checkHtml(k,renderCreation(k,content)).every(check=>check.ok);
 type Plan={first:PersonalAIMessage[];reviewBrief:string;current?:CreateContent};
 type Made={provider:PersonalAIProvider;content:CreateContent;fixes:string[];rounds:number;review:Awaited<ReturnType<typeof reviewWithJev>>;changes:string[];fallback?:boolean};
 async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProvider[],signal?:AbortSignal):Promise<Made>{
@@ -364,13 +366,13 @@ async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProv
           best={provider,content:result.content,fixes:result.fixes,rounds:round,review,changes};
           if(!findings.length||round>2)return best;
           problems=findings.map(f=>f.problem);
-        }else if(round>2&&best)return {...best,rounds:round,fallback:true};
+        }else if(round>2&&best&&publishable(k,best.content))return {...best,rounds:round,fallback:true};
         if(round>2)throw new MarketError('AI 결과가 검증을 통과하지 못했습니다: '+problems.slice(0,3).join(' '),422);
         output=await generatePersonalAI(actor,provider,repairMessages(plan.first,output,problems,edits),{signal});
       }
     }catch(error){
       if(signal?.aborted)throw error;
-      if(best)return {...best,fallback:true};
+      if(best&&publishable(k,best.content))return {...best,fallback:true};
       // 검증 실패(422)는 다음 제공자의 연결 오류보다 사용자에게 더 쓸모 있는 이유이므로 남겨 둔다.
       if(!(lastError instanceof MarketError&&lastError.status===422))lastError=error;
     }
@@ -416,6 +418,12 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   const source=input.source==='draft'||input.source==='auto'||isPersonalAIProvider(input.source)?input.source:null;
   if(!source)throw new MarketError('만드는 방법을 선택해 주세요.');
   // 고쳐 만들기: 종류와 처음 요청은 원본에서 가져온다(화면이 보낸 값은 쓰지 않는다). AI가 있어야 한다.
+  if(input.parentId!==undefined&&input.parentId!==null){
+    // 이미 끝난 고쳐 만들기 요청은 원본이 그 사이 지워졌어도 저장된 새 판을 돌려준다.
+    const {rows:done}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,input.requestId),actor.id]);
+    const same=done[0]?.data;
+    if(same?.status==='ready'&&same.parentId===input.parentId&&typeof input.instruction==='string'&&same.instruction===input.instruction.trim())return view(input.requestId,same);
+  }
   const base=input.parentId===undefined||input.parentId===null?null:await revisionBase(actor.id,input.parentId);
   let k:CreateKind,brief:string,instruction='';
   if(base){

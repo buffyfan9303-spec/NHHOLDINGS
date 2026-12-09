@@ -163,7 +163,7 @@
     try {
       const result = await call({action:'create', requestId:draft.requestId, parentId:item.id, instruction, source}, signal);
       if (signal.aborted || owner !== account) return;
-      revise = null;
+      if (revise === draft) revise = null;
       last = result;
       await load(result.status === 'ready' ? '새 판을 만들었습니다. 바뀐 점을 확인하고 시범 링크를 열어 보세요.' : (result.error || '고치지 못했습니다.'), result.status === 'ready' ? 'done' : 'error');
       (root.querySelector('[data-create-result] [data-create-link]') ?? root.querySelector('[data-create-result] h3'))?.focus();
@@ -381,9 +381,10 @@
     form.addEventListener('submit', submit);
     form.addEventListener('change', event => {
       if (event.target.name === 'kind') { area.placeholder = kinds[event.target.value][2]; requestId = null; refinePanel.hidden = true; refinePanel.replaceChildren(); }
-      if (event.target.name === 'source') requestId = null;
+      if (event.target.name === 'source') { requestId = null; if (revise) revise.requestId = null; }
     });
-    area.addEventListener('input', () => { requestId = null; });
+    // 요청을 고치면 예전 입력으로 받은 제안은 닫는다(바꾸기가 새로 적은 내용을 지우지 않도록).
+    area.addEventListener('input', () => { requestId = null; undoBrief = null; refinePanel.hidden = true; refinePanel.replaceChildren(); });
     const head = el('div', null, 'personal-section-head');
     const h2 = el('h2', '원클릭 만들기'); h2.id = 'personal-create-title';
     head.append(h2);
