@@ -509,6 +509,8 @@
     const changed = target!==view;
     view = target;
     if(view!=='schedule')feedClear();
+    // 홈을 떠나면 진행 중인 '최근 만든 결과' 조회를 끊는다(늦은 응답이 숨은 홈 카드를 고치지 않도록).
+    if(view!=='home'){homeCreateRead?.abort();homeCreateRead=null;}
     el('personal-title').textContent = names[view];
     const guide = view==='website-guide';
     const inGuide = guideViews.has(view);
@@ -595,7 +597,7 @@
     try {
       const response = await fetch('/api/personal/create',{cache:'no-store',credentials:'same-origin',signal:read.signal,headers:{'X-Personal-Account':owner}});
       const result = response.ok ? await response.json() : null;
-      if(read.signal.aborted||homeCreateRead!==read||owner!==accountId||!ready)return;
+      if(read.signal.aborted||homeCreateRead!==read||owner!==accountId||!ready||view!=='home')return;
       if(!Array.isArray(result?.creations))throw Error('unavailable');
       const wasHidden = homeCreate.hidden;
       paintHomeCreate(result.creations);

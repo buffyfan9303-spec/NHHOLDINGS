@@ -182,6 +182,21 @@ async function scenario(browser,name,width,colorScheme){
   assert.deepEqual(errors,[]);
   await context.close();
  }
+
+ // 6. 홈을 떠난 뒤 늦게 온 응답도 숨은 홈 카드를 고치지 않는다(조회를 끊는다).
+ {
+  const {context,page,errors}=await fresh();
+  const fixture=await open(page,{creations:[creation('c-ready','ready')],hold:true});
+  for(let i=0;i<50&&!fixture.log.createGets;i++)await page.waitForTimeout(20);
+  assert.equal(fixture.log.createGets,1);
+  await page.evaluate(()=>{location.hash='#tasks';});
+  await page.waitForFunction(()=>document.getElementById('personal-title').textContent==='할 일');
+  fixture.release();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#personal-home-create').innerHTML(),'','late response after leaving home ignored');
+  assert.deepEqual(errors,[]);
+  await context.close();
+ }
 }
 
 (async()=>{

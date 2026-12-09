@@ -30,7 +30,7 @@ function item(id,extra={}){
 }
 
 async function scenario(page,tag,width){
- const posts=[];let refineMode='slow',reviseMode='fail',revertMode='fail',gate=null;
+ const posts=[];let refineMode='slow',reviseMode='fail',revertMode='fail',gate=null,unshareSlow=false;
  const state={creations:[item(parentId),item(legacyId,{title:'예전에 만든 세무 상담 페이지',kind:'landing',kindLabel:'웹페이지',revisable:false})],jev:{configured:false,version:0}};
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
@@ -53,6 +53,7 @@ async function scenario(page,tag,width){
    }
    if(body.action==='create'&&body.parentId&&body.revert){
     if(revertMode==='fail'){revertMode='ok';return route.fulfill({status:502,json:{error:'잠시 후 다시 시도해 주세요.'}});}
+    if(revertMode==='slow'){revertMode='ok';await new Promise(resolve=>{gate=resolve;});}
     const back=item(body.requestId,{parentId:body.parentId,instruction:'',source:'openai',link:'/try/'+'f'.repeat(32),version:2,createdAt:new Date().toISOString(),
      changes:['강조색: #2f9e44 → #2f6f5e'],revertible:[true],changePaths:['palette.accent']});
     state.creations=[back,...state.creations];
@@ -67,6 +68,7 @@ async function scenario(page,tag,width){
     state.creations=[child,...state.creations];
     return route.fulfill({json:child});
    }
+   if(body.action==='unshare'&&unshareSlow){unshareSlow=false;await new Promise(resolve=>{gate=resolve;});}
    const found=state.creations.find(c=>c.id===body.id);
    if(!found||found.version!==body.version)return route.fulfill({status:409,json:{error:'다른 화면에서 변경됐습니다. 다시 불러온 후 시도해 주세요.'}});
    const next={...found,version:found.version+1,link:body.action==='share'?'/try/'+'e'.repeat(32):null};
@@ -195,6 +197,7 @@ async function scenario(page,tag,width){
  await page.getByText('되돌린 새 판을 만들었습니다.').waitFor();
  assert.equal(posts.length,2);
  assert.equal(posts[1].requestId,posts[0].requestId,'revert retry reuses the request id');
+ const revertId=posts[0].requestId;
  const reverted=root.locator('[data-create-result] .create-card.is-featured');
  assert.equal(await reverted.getByRole('link',{name:'시범 링크 열기'}).getAttribute('href'),'/try/'+'f'.repeat(32));
  assert.match(await reverted.locator('.create-changes').textContent(),/강조색: #2f9e44 → #2f6f5e/);
@@ -202,6 +205,45 @@ async function scenario(page,tag,width){
  const overflowRevert=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
  assert.ok(overflowRevert<=0,'no overflow after revert at '+width+': '+overflowRevert);
  if(shots)await settle(page),await page.screenshot({path:shots+'/create-revert-'+tag+'.png',fullPage:true});
+
+ // 2-2. 화면을 다시 열어도(새로고침과 같음) 목록에 있는 이전 판에서 바로 되돌릴 수 있다.
+ await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});
+ await page.evaluate(()=>window.NuriPersonalCreate.mount());
+ await root.locator('[data-create-family="'+parentId+'"] [data-create-versions]').click();
+ const listedChild=root.locator('[data-create-list] [data-create-id="'+childId+'"]');
+ assert.equal(await listedChild.locator('[data-create-revert]').count(),2,'list cards keep revert buttons after a reload');
+ assert.equal(await listedChild.locator('.create-changes li').count(),4,'revertible list cards show every change');
+ // 2-3. 키보드로 고쳐 만들기를 닫으면 같은 카드의 버튼으로 초점이 돌아온다(취소도 같다).
+ const headCard=root.locator('[data-create-list] [data-create-id="'+revertId+'"]');
+ await headCard.getByRole('button',{name:'고쳐 만들기'}).focus();
+ await page.keyboard.press('Enter');
+ await headCard.getByLabel('무엇을 고칠까요?').waitFor();
+ await headCard.getByRole('button',{name:'고쳐 만들기 닫기'}).focus();
+ await page.keyboard.press('Enter');
+ assert.equal(await page.evaluate(id=>document.activeElement?.closest('[data-create-id]')?.dataset.createId===id&&document.activeElement.hasAttribute('data-create-revise'),revertId),true,'focus returns to the toggle after closing');
+ await headCard.getByRole('button',{name:'고쳐 만들기'}).click();
+ await headCard.getByRole('button',{name:'취소'}).click();
+ assert.equal(await page.evaluate(id=>document.activeElement?.closest('[data-create-id]')?.dataset.createId===id&&document.activeElement.hasAttribute('data-create-revise'),revertId),true,'focus returns to the toggle after cancel');
+ // 2-4. 되돌리기 진행 중에 다른 카드의 고쳐 만들기를 열어도 새 입력·버튼은 잠겨 있다.
+ revertMode='slow';
+ await listedChild.locator('[data-create-revert="palette.accent"]').click();
+ await page.waitForFunction(()=>document.querySelector('[data-create-form]')?.getAttribute('aria-busy')==='true');
+ await headCard.getByRole('button',{name:'고쳐 만들기'}).click();
+ assert.equal(await headCard.getByLabel('무엇을 고칠까요?').isDisabled(),true,'revise form opened while busy is disabled');
+ assert.equal(await headCard.getByRole('button',{name:'고쳐서 새 판 만들기'}).isDisabled(),true);
+ gate();
+ await page.getByText('되돌린 새 판을 만들었습니다.').waitFor();
+ assert.equal(await root.getByRole('button',{name:'한 번에 만들기'}).isDisabled(),false,'controls unlock after the revert');
+ // 2-5. 링크 끄기 중에 화면을 떠나도 예외 없이 끝난다(페이지 오류는 시나리오 끝에서 확인).
+ unshareSlow=true;
+ await root.locator('[data-create-id="'+parentId+'"]').getByRole('button',{name:'링크 끄기'}).click();
+ await page.waitForFunction(()=>document.querySelector('[data-create-form]')?.getAttribute('aria-busy')==='true');
+ await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});
+ gate();
+ await page.waitForTimeout(150);
+ assert.equal(await root.locator('*').count(),0);
+ await page.evaluate(()=>window.NuriPersonalCreate.mount());
+ await brief.waitFor();
 
  // 3. 계정 해제 중 늦게 도착한 다듬기 응답은 화면에 그리지 않는다.
  refineMode='slow';

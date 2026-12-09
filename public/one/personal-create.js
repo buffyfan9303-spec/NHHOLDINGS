@@ -112,9 +112,11 @@
       if (item.revisable && state?.providers?.length) {
         const open = revise?.id === item.id;
         const toggle = button(open ? '고쳐 만들기 닫기' : '고쳐 만들기', () => {
-          revise = revise?.id === item.id ? null : {id:item.id, text:'', requestId:null};
+          const closing = revise?.id === item.id;
+          revise = closing ? null : {id:item.id, text:'', requestId:null};
           paint();
-          root.querySelector('[data-create-id="' + item.id + '"] [name=instruction]')?.focus();
+          // 닫으면 다시 그려진 같은 카드의 버튼으로, 열면 입력 칸으로 초점을 옮긴다.
+          root.querySelector('[data-create-id="' + item.id + '"] ' + (closing ? '[data-create-revise]' : '[name=instruction]'))?.focus();
         });
         toggle.setAttribute('aria-expanded', String(open));
         toggle.dataset.createRevise = '';
@@ -127,7 +129,9 @@
       if (featured && !item.revisable) node.append(el('p', '이 결과는 고쳐 만들기 기능 전에 만들어 내용이 남아 있지 않습니다. 같은 요청으로 새로 만들면 고칠 수 있습니다.', 'create-meta'));
       else if (featured && !state?.providers?.length) node.append(el('p', 'AI 비서 → API 설정에서 AI를 연결하면 이 결과를 말로 고쳐 새 판을 만들 수 있습니다.', 'create-meta'));
       if (item.changes?.length) {
-        const shown = featured ? item.changes : item.changes.slice(0, 2);
+        // 되돌릴 수 있는 판은 목록에서도 모든 바뀐 점과 되돌리기를 보여 준다(새로고침 뒤에도 이전 판을 되돌릴 수 있게).
+        const canRevert = !!item.revertible?.some(Boolean);
+        const shown = featured || canRevert ? item.changes : item.changes.slice(0, 2);
         const changes = el('ul', null, 'create-changes');
         changes.setAttribute('aria-label', '바뀐 점');
         shown.forEach((text, i) => {
@@ -135,7 +139,7 @@
           li.style.setProperty('--i', String(i));
           li.append(el('span', text));
           // 하나씩 되돌리기: AI 없이 이 값만 이전 판으로 돌린 새 판을 만든다. 원본·이 판은 그대로 남는다.
-          if (featured && item.revertible?.[i] && item.changePaths?.[i]) {
+          if (item.revertible?.[i] && item.changePaths?.[i]) {
             const undo = button('되돌리기', () => void submitRevert(item, item.changePaths[i], text));
             undo.classList.add('create-revert');
             undo.dataset.createRevert = item.changePaths[i];
@@ -197,7 +201,7 @@
     const note = el('p', '원본과 원본 링크는 그대로 남습니다. 바뀐 값만 반영해 다시 검사한 뒤 새 시범 링크를 드립니다.', 'create-meta');
     const actions = el('div', null, 'create-actions');
     const go = el('button', '고쳐서 새 판 만들기', 'btn primary'); go.type = 'submit';
-    actions.append(go, button('취소', () => { revise = null; paint(); }));
+    actions.append(go, button('취소', () => { revise = null; paint(); root.querySelector('[data-create-id="' + item.id + '"] [data-create-revise]')?.focus(); }));
     form.append(label, note, actions);
     form.addEventListener('submit', event => { event.preventDefault(); void submitRevise(item, area); });
     area.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); void submitRevise(item, area); } });
@@ -325,6 +329,8 @@
     const rest = state.creations.filter(item => item.id !== last?.id);
     list.replaceChildren(...(rest.length ? families(rest).map(family) : last ? [] : [empty()]));
     root.querySelector('.create-list-title').hidden = !!last && !rest.length;
+    // 진행 중에 다시 그려도(고쳐 만들기 열기 등) 새로 생긴 입력·버튼이 눌리지 않게 한다.
+    if (busy) setBusy(true);
   }
 
   function empty() {
@@ -386,6 +392,7 @@
   }
 
   async function load(message, tone) {
+    if (!controller) return;
     const signal = controller.signal;
     try {
       const data = await call(null, signal);
@@ -400,16 +407,19 @@
   }
 
   async function change(item, action, message) {
-    if (busy) return;
-    busy = true;
+    if (busy || !controller) return;
+    // 화면을 떠나면(suspend) controller가 비워지므로 신호를 먼저 잡아 둔다.
+    const signal = controller.signal;
+    setBusy(true);
     try {
-      const result = await call({action, id:item.id, version:item.version}, controller.signal);
+      const result = await call({action, id:item.id, version:item.version}, signal);
+      if (signal.aborted) return;
       if (action === 'remove' && last?.id === item.id) last = null;
       else if (last?.id === item.id) last = result;
       await load(message, 'info');
     } catch (error) {
-      if (!controller.signal.aborted) status(error.message, 'error');
-    } finally { busy = false; }
+      if (!signal.aborted) status(error.message, 'error');
+    } finally { if (!signal.aborted) setBusy(false); }
   }
 
   // Jev(TypeSafe) 검수 연결. 키는 저장 후 다시 보여 주지 않고, 화면에는 연결 여부만 남긴다.
@@ -425,15 +435,19 @@
     if (busy) return;
     const input = root.querySelector('[name=jevKey]');
     if (action === 'jev-save' && input.value.trim().length < 16) { status('Jev API 키를 입력해 주세요.', 'error'); input.focus(); return; }
+    if (!controller) return;
+    const signal = controller.signal;
     busy = true;
     try {
-      state.jev = await call(action === 'jev-save' ? {action, apiKey:input.value.trim()} : {action}, controller.signal);
+      const jev = await call(action === 'jev-save' ? {action, apiKey:input.value.trim()} : {action}, signal);
+      if (signal.aborted) return;
+      state.jev = jev;
       input.value = '';
       paintJev();
       status(action === 'jev-save' ? 'Jev 검수를 연결했습니다.' : 'Jev 검수 연결을 해제했습니다.', 'info');
     } catch (error) {
-      if (!controller.signal.aborted) status(error.message, 'error');
-    } finally { busy = false; }
+      if (!signal.aborted) status(error.message, 'error');
+    } finally { if (!signal.aborted) busy = false; }
   }
 
   function setBusy(on) {
