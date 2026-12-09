@@ -30,7 +30,7 @@ function item(id,extra={}){
 }
 
 async function scenario(page,tag,width){
- const posts=[];let refineMode='slow',reviseMode='fail',gate=null;
+ const posts=[];let refineMode='slow',reviseMode='fail',revertMode='fail',gate=null;
  const state={creations:[item(parentId),item(legacyId,{title:'예전에 만든 세무 상담 페이지',kind:'landing',kindLabel:'웹페이지',revisable:false})],jev:{configured:false,version:0}};
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
@@ -51,11 +51,19 @@ async function scenario(page,tag,width){
     return route.fulfill({json:{brief:'제주 감귤로 만든 수제 잼을 선물용과 정기배송으로 파는 쇼핑몰. 30~40대 선물 구매자 대상, 따뜻하고 깔끔한 분위기, 상품 6~8개와 선물 포장 안내 포함.',
      added:['대상: 30~40대 선물 구매자','분위기: 따뜻하고 깔끔하게'],questions:['정기배송 주기는 어떻게 할까요?'],provider:'openai'}});
    }
+   if(body.action==='create'&&body.parentId&&body.revert){
+    if(revertMode==='fail'){revertMode='ok';return route.fulfill({status:502,json:{error:'잠시 후 다시 시도해 주세요.'}});}
+    const back=item(body.requestId,{parentId:body.parentId,instruction:'',source:'openai',link:'/try/'+'f'.repeat(32),version:2,createdAt:new Date().toISOString(),
+     changes:['강조색: #2f9e44 → #2f6f5e'],revertible:[true],changePaths:['palette.accent']});
+    state.creations=[back,...state.creations];
+    return route.fulfill({json:back});
+   }
    if(body.action==='create'&&body.parentId){
     if(reviseMode==='fail'){reviseMode='slow';return route.fulfill({status:502,json:{error:'AI로 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'}});}
     if(reviseMode==='slow')await new Promise(resolve=>{gate=resolve;});
     const child=item(body.requestId,{parentId:body.parentId,instruction:body.instruction,link:'/try/'+'d'.repeat(32),version:2,createdAt:new Date().toISOString(),
-     changes:['강조색: #2f6f5e → #2f9e44','상품 1 가격: 12,000 → 9,000','상품 6개 → 8개','배송 안내 문구 수정']});
+     changes:['강조색: #2f6f5e → #2f9e44','상품 1 가격: 12,000 → 9,000','상품 6개 → 8개','배송 안내 문구 수정'],
+     revertible:[true,true,false,false],changePaths:['palette.accent','products.0.price',null,null]});
     state.creations=[child,...state.creations];
     return route.fulfill({json:child});
    }
@@ -169,6 +177,31 @@ async function scenario(page,tag,width){
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
  assert.ok(overflow<=0,'no horizontal overflow at '+width+': '+overflow);
  if(shots)await settle(page),await page.screenshot({path:shots+'/create-revise-ready-'+tag+'.png',fullPage:true});
+
+ // 2-1. 바뀐 점 하나씩 되돌리기: 되돌릴 수 있는 값에만 버튼이 있고, AI 없이(draft) 그 경로만 보낸다.
+ const reverts=featured.locator('[data-create-revert]');
+ assert.equal(await reverts.count(),2,'only revertible changes get a button');
+ assert.equal(await reverts.first().getAttribute('aria-label'),'‘강조색: #2f6f5e → #2f9e44’ 되돌린 새 판 만들기');
+ for(const box of await reverts.evaluateAll(list=>list.map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height];})))
+  assert.ok(box[0]>=44&&box[1]>=44,'revert hit area is at least 44px: '+box);
+ const childId=posts[1].requestId;
+ posts.length=0;
+ await reverts.first().click();
+ await page.getByText('다시 누르면 같은 요청으로 이어서 만듭니다.').waitFor();
+ assert.equal(posts.length,1);
+ assert.match(posts[0].requestId,uuid);
+ assert.deepEqual([posts[0].action,posts[0].parentId,posts[0].revert,posts[0].source,posts[0].instruction],['create',childId,['palette.accent'],'draft',undefined]);
+ await root.locator('[data-create-result] [data-create-revert="palette.accent"]').click();
+ await page.getByText('되돌린 새 판을 만들었습니다.').waitFor();
+ assert.equal(posts.length,2);
+ assert.equal(posts[1].requestId,posts[0].requestId,'revert retry reuses the request id');
+ const reverted=root.locator('[data-create-result] .create-card.is-featured');
+ assert.equal(await reverted.getByRole('link',{name:'시범 링크 열기'}).getAttribute('href'),'/try/'+'f'.repeat(32));
+ assert.match(await reverted.locator('.create-changes').textContent(),/강조색: #2f9e44 → #2f6f5e/);
+ assert.equal(await root.locator('[data-create-id="'+childId+'"]').count(),1,'the revised version stays');
+ const overflowRevert=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+ assert.ok(overflowRevert<=0,'no overflow after revert at '+width+': '+overflowRevert);
+ if(shots)await settle(page),await page.screenshot({path:shots+'/create-revert-'+tag+'.png',fullPage:true});
 
  // 3. 계정 해제 중 늦게 도착한 다듬기 응답은 화면에 그리지 않는다.
  refineMode='slow';

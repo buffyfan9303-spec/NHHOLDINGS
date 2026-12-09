@@ -145,3 +145,11 @@
  .create-kind,.create-kind-icon,.create-card.is-featured,.create-refine,.create-revise,.create-changes li,.create-progress,.create-versions,.create-chevron svg {transition:none;animation:none}
  .create-pending::before,.create-progress-dot {animation:none}
 }
+/* 바뀐 점 하나씩 되돌리기: 칩 안의 작은 버튼. 누르는 영역은 44px을 지킨다. */
+.create-changes li.has-revert {display:inline-flex;align-items:center;gap:4px;padding-inline-end:2px}
+.create-changes li.has-revert > span {min-width:0;overflow-wrap:anywhere}
+.create-revert {flex:none;min-height:44px;min-width:44px;margin-block:-12px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--teal);font:inherit;font-size:.8rem;font-weight:650;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.create-revert:hover {background:color-mix(in srgb,var(--teal) 12%,transparent)}
+.create-revert:focus-visible {outline:2px solid var(--teal);outline-offset:-2px}
+.create-revert:disabled {opacity:.5;cursor:progress}
+.create-changes:has(.create-revert) {row-gap:14px}

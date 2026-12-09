@@ -130,7 +130,21 @@
         const shown = featured ? item.changes : item.changes.slice(0, 2);
         const changes = el('ul', null, 'create-changes');
         changes.setAttribute('aria-label', '바뀐 점');
-        shown.forEach((text, i) => { const li = el('li', text); li.style.setProperty('--i', String(i)); changes.append(li); });
+        shown.forEach((text, i) => {
+          const li = el('li', null);
+          li.style.setProperty('--i', String(i));
+          li.append(el('span', text));
+          // 하나씩 되돌리기: AI 없이 이 값만 이전 판으로 돌린 새 판을 만든다. 원본·이 판은 그대로 남는다.
+          if (featured && item.revertible?.[i] && item.changePaths?.[i]) {
+            const undo = button('되돌리기', () => void submitRevert(item, item.changePaths[i], text));
+            undo.classList.add('create-revert');
+            undo.dataset.createRevert = item.changePaths[i];
+            undo.setAttribute('aria-label', '‘' + text + '’ 되돌린 새 판 만들기');
+            li.classList.add('has-revert');
+            li.append(undo);
+          }
+          changes.append(li);
+        });
         if (shown.length < item.changes.length) changes.append(el('li', '외 ' + (item.changes.length - shown.length) + '개'));
         const box = el('div', null, 'create-section');
         box.append(el('p', '바뀐 점', 'create-label'), changes);
@@ -214,6 +228,31 @@
       void load();
     } finally {
       if (!signal.aborted && owner === account) { setBusy(false); progress(false); }
+    }
+  }
+
+  // 같은 판·같은 값을 다시 누르면 같은 요청 ID로 이어 가도록 기억한다(중복 판 방지).
+  const revertIds = new Map();
+  async function submitRevert(item, path, label) {
+    if (busy || !owner) return;
+    const key = item.id + '\n' + path;
+    if (!revertIds.has(key)) revertIds.set(key, uuid());
+    const account = owner, signal = controller.signal;
+    setBusy(true);
+    status('‘' + label + '’을(를) 이전 값으로 되돌린 새 판을 만드는 중입니다. AI를 쓰지 않습니다.', 'pending');
+    try {
+      const result = await call({action:'create', requestId:revertIds.get(key), parentId:item.id, revert:[path], source:'draft'}, signal);
+      if (signal.aborted || owner !== account) return;
+      revertIds.delete(key);
+      last = result;
+      await load(result.status === 'ready' ? '되돌린 새 판을 만들었습니다. 이전 판과 링크는 그대로 남아 있습니다.' : (result.error || '되돌리지 못했습니다.'), result.status === 'ready' ? 'done' : 'error');
+      (root.querySelector('[data-create-result] [data-create-link]') ?? root.querySelector('[data-create-result] h3'))?.focus();
+    } catch (error) {
+      if (signal.aborted || owner !== account) return;
+      status(error.message + ' 다시 누르면 같은 요청으로 이어서 만듭니다.', 'error');
+      void load();
+    } finally {
+      if (!signal.aborted && owner === account) setBusy(false);
     }
   }
 
@@ -400,7 +439,7 @@
   function setBusy(on) {
     busy = on;
     root.querySelector('[data-create-form]').setAttribute('aria-busy', String(on));
-    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea)').forEach(control => { control.disabled = on; });
+    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea), .create-revert').forEach(control => { control.disabled = on; });
     root.querySelector('.create-revise')?.setAttribute('aria-busy', String(on));
   }
 
@@ -521,7 +560,7 @@
       if (!root || !window.NuriPersonalAccount) return;
       if (owner === window.NuriPersonalAccount && state) { void load(); return; }
       controller?.abort();
-      clearInterval(ticker); ticker = null; openFamilies.clear();
+      clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear();
       controller = new AbortController();
       owner = window.NuriPersonalAccount; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root.replaceChildren(...template());
@@ -530,7 +569,7 @@
       await load();
     },
     suspend() {
-      controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
+      controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root?.replaceChildren();
     },
   };
