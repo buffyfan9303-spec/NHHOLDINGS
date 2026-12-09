@@ -331,3 +331,12 @@ h2 {font-size:17px}
 /* 업무 검색의 프로젝트 기억·승인함 결과. 기존 결과 목록 규칙을 그대로 쓴다. */
 .personal-search-heading{margin:14px 0 0;font-size:13px;font-weight:650;color:var(--muted)}
 #personal-search-memory .personal-link{display:inline-block;padding-block:10px 2px;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
+/* 오늘 화면의 '최근 만든 결과'. 도착 모션은 personal.js의 arrive()(200ms, 모션 감소 시 끔)만 쓴다. */
+.personal-home-create[hidden]{display:none}
+.personal-home-create-card{display:grid;justify-items:start;gap:4px;margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--inset);min-width:0}
+.personal-home-create-title{margin:0;max-width:100%;font-size:15px;font-weight:620;word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
+.personal-home-create-card .personal-row-meta{margin:0;overflow-wrap:anywhere}
+.personal-home-create-card .btn{margin-top:4px;max-width:100%}
+.personal-home-create-empty{display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;margin-top:4px;word-break:keep-all;overflow-wrap:anywhere}
+.personal-home-create-empty .personal-link{font-size:14px}
+@media(max-width:680px){.personal-home-create-card{padding:9px 10px}}
