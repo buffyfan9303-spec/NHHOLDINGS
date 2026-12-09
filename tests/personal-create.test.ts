@@ -336,6 +336,8 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal((await open(made.shop.link)).status,200,'parent link still works');
     assert.equal(await count(),beforeRevise+1);
     assert.deepEqual(revised.revertible,[true,true]);
+    assert.deepEqual(revised.changePaths,['palette.accent','products[0].price']);
+    await json(await act(request('owner',{action:'create',requestId:randomUUID(),revert:['palette.accent'],kind:'shop',brief:'부모 없는 되돌리기',source:'openai'})),400);
     // 바뀐 점 하나만 되돌리기: AI를 부르지 않고 고른 위치만 바로 앞 판 값으로 돌린 새 판을 만든다.
     tick();
     const aiBefore = calls.length;

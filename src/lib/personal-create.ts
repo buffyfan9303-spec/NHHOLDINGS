@@ -340,7 +340,8 @@ function view(id:string,data:Creation){
     // 이 기능 전에 만든 결과에는 내용(JSON)이 없어 고칠 수 없다. 화면은 이 값으로 버튼 대신 이유를 보여 준다.
     revisable:data.status==='ready'&&!!data.content,parentId:data.parentId??null,instruction:data.instruction??'',changes:data.changes??[],
     // 바뀐 점마다 되돌릴 수 있는지(위치가 있고 원본이 있는 새 판만). 화면은 이 값으로 '되돌리기' 버튼을 붙인다.
-    revertible:(data.changes??[]).map((_,i)=>data.status==='ready'&&!!data.content&&!!data.parentId&&typeof data.changePaths?.[i]==='string')};
+    revertible:(data.changes??[]).map((_,i)=>data.status==='ready'&&!!data.content&&!!data.parentId&&typeof data.changePaths?.[i]==='string'),
+    changePaths:(data.changes??[]).map((_,i)=>typeof data.changePaths?.[i]==='string'?data.changePaths[i]:null)};
 }
 const docId=(actor:string,id:string)=>actor+':'+id;
 
@@ -436,14 +437,15 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   const source=input.source==='draft'||input.source==='auto'||isPersonalAIProvider(input.source)?input.source:null;
   if(!source)throw new MarketError('만드는 방법을 선택해 주세요.');
   // 고쳐 만들기: 종류와 처음 요청은 원본에서 가져온다(화면이 보낸 값은 쓰지 않는다). AI가 있어야 한다.
-  if(input.parentId!==undefined&&input.parentId!==null){
+  if(input.revert!==undefined&&(input.parentId===undefined||input.parentId===null))throw new MarketError('되돌릴 판을 골라 주세요.');
+  if(input.parentId!==undefined&&input.parentId!==null&&input.revert===undefined){
     // 이미 끝난 고쳐 만들기 요청은 원본이 그 사이 지워졌어도 저장된 새 판을 돌려준다.
     const {rows:done}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,input.requestId),actor.id]);
     const same=done[0]?.data;
     if(same?.status==='ready'&&same.parentId===input.parentId&&typeof input.instruction==='string'&&same.instruction===input.instruction.trim())return view(input.requestId,same);
   }
   const base=input.parentId===undefined||input.parentId===null?null:await revisionBase(actor.id,input.parentId);
-  let k:CreateKind,brief:string,instruction='',revertPaths:string[]|null=null;
+  let k:CreateKind,brief:string,instruction='',revertPaths:string[]|null=null,previous:CreateContent|null=null;
   if(base&&input.revert!==undefined){
     // 바뀐 점 되돌리기: AI 없이, 이 판의 바뀐 위치 중 고른 것만 바로 앞 판의 값으로 되돌린 새 판을 만든다.
     const paths=input.revert;
@@ -452,6 +454,10 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
       throw new MarketError('되돌릴 변경을 다시 골라 주세요.');
     if(!base.parent.parentId)throw new MarketError('처음 만든 결과에는 되돌릴 변경이 없습니다.',409);
     revertPaths=paths as string[];
+    // 바로 앞 판은 기록을 만들기 전에 확인한다(없으면 실패 기록을 남기지 않고 거절).
+    const {rows}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,base.parent.parentId),actor.id]);
+    previous=rows[0]?.data.content??null;
+    if(!previous)throw new MarketError('바로 앞 판이 지워져 되돌릴 값을 찾을 수 없습니다.',409);
     const labels=revertPaths.map(p=>base.parent.changes?.[(base.parent.changePaths??[]).indexOf(p)]??p);
     instruction=[...('되돌리기: '+labels.join(', '))].slice(0,500).join('');
     k=base.parent.kind;brief=base.parent.brief;
@@ -471,7 +477,8 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   if(Number(count)>=maxCreations)throw new MarketError('만든 결과가 '+maxCreations+'개입니다. 오래된 결과를 지운 뒤 다시 시도해 주세요.',409);
   const running:Creation={ownerId:actor.id,kind:k,brief,title:base?base.parent.title+' 고치는 중':createKinds[k]+' 만드는 중',source:source==='auto'?'draft':source,status:'running',html:'',checks:[],rounds:0,error:'',
     token:null,expiresAt:null,imagePrompt:'',videoPrompt:'',createdAt:stamp,updatedAt:stamp,version:1,
-    content:null,parentId:base?.parentId??null,instruction,changes:[],fingerprint:fingerprint([k,brief,revertPaths?'revert':source,base?.parentId??null,instruction,revertPaths])};
+    content:null,parentId:base?.parentId??null,instruction,changes:[],// 기존 요청과 지문이 같도록 되돌리기일 때만 항목을 더한다.
+    fingerprint:fingerprint(revertPaths?[k,brief,'revert',base?.parentId??null,instruction,revertPaths]:[k,brief,source,base?.parentId??null,instruction])};
   const claimed=await claim(actor.id,id,running);
   if(!claimed.claimed)return view(id,claimed.existing);
   const key=docId(actor.id,id);
@@ -488,15 +495,14 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   try{
     let made:Made|null=null,content:CreateContent,fixes:string[]=[],used:Source='draft',reverted:Change[]|null=null;
     if(base&&revertPaths){
-      const {rows}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,base.parent.parentId!),actor.id]);
-      const previous=rows[0]?.data.content;
-      if(!previous)throw new MarketError('바로 앞 판이 지워져 되돌릴 값을 찾을 수 없습니다.',409);
-      const applied=applyEdits(base.parent.content!,{edits:revertPaths.map(path=>({path,value:valueAt(previous,path)}))});
+      const applied=applyEdits(base.parent.content!,{edits:revertPaths.map(path=>({path,value:valueAt(previous!,path)}))});
       if(!applied.merged)throw new MarketError('바로 앞 판과 구성이 달라 이 변경은 되돌릴 수 없습니다.',409);
       const result=validateContent(k,applied.merged);
       if(result.problems.length)throw new MarketError('되돌린 내용이 검증을 통과하지 못했습니다: '+result.problems.slice(0,2).join(' '),422);
       ({content,fixes}=result);
       reverted=changeEntries(base.parent.content,content);
+      // 글자 대비 자동 보정 등으로 결과가 이 판과 같아지면 새 판을 만들지 않는다.
+      if(!reverted.length)throw new MarketError('되돌려도 글자 대비 보정 때문에 바뀌는 값이 없습니다. 관련된 색을 함께 되돌려 주세요.',409);
       used=base.parent.source;
     }else if(source==='draft'){
       ({content,fixes}=validateContent(k,draftContent(k,brief)));
