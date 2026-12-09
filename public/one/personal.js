@@ -521,7 +521,8 @@
       const current = nav.dataset.personalLink === active;
       nav.setAttribute('aria-current',current?'page':'false');
     }
-    const section = sectionByView.get(active) ?? active;
+    // 1단계 메뉴에 같은 이름이 있으면 그 메뉴를 표시한다(#create는 '만들기'). 나머지는 하위 메뉴가 속한 1단계로 묶는다.
+    const section = sectionLinks.some(link=>link.dataset.personalSection===active) ? active : sectionByView.get(active) ?? active;
     for (const link of sectionLinks) {
       const selected = link.dataset.personalSection === section;
       link.setAttribute('aria-current',selected ? (view===section?'page':'location') : 'false');
@@ -541,7 +542,7 @@
       paintItems();
       if(view==='schedule')void loadWeek();
     }
-    if(view==='home'&&ready)void window.NuriWorkbench?.loadHome();
+    if(view==='home'&&ready){void window.NuriWorkbench?.loadHome();void loadHomeCreate();}
     if(view==='workbench'&&ready)void window.NuriWorkbench.mount();
     if(view==='connector-workflow'&&ready)void window.NuriConnectorWorkflow?.mount?.();
     if(view==='revenue'&&ready)void window.NuriPersonalRevenue?.mount?.();
@@ -553,6 +554,57 @@
     if(focus&&changed) {
       el('personal-title').focus({preventScroll:true});
       window.scrollTo({top:0,behavior:'instant'});
+    }
+  }
+
+  // 오늘 화면의 '최근 만든 결과': 오늘 화면이 보일 때만, 승인된 계정(ready)일 때만 불러온다.
+  // 기존 오늘 화면 그리기와 따로 돌고, 실패하면 아무것도 보여 주지 않는다(가짜 내용 없음).
+  const homeCreate = el('personal-home-create');
+  const createWhen = new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  let homeCreateRead = null;
+  function clearHomeCreate() {
+    homeCreateRead?.abort();
+    homeCreateRead = null;
+    homeCreate.hidden = true;
+    homeCreate.replaceChildren();
+  }
+  function paintHomeCreate(creations) {
+    const latest = creations.filter(item=>item?.status==='ready').sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    const head = '<div class="personal-section-head"><h2 id="personal-home-create-title">최근 만든 결과</h2>'+
+      (latest?'<a href="#create" class="personal-link">만들기 열기</a>':'')+'</div>';
+    if(!latest){
+      homeCreate.innerHTML = head+'<p class="personal-empty personal-home-create-empty">'+
+        (creations.length?'완성된 결과가 아직 없습니다. ':'아직 만든 결과가 없습니다. ')+
+        '<a href="#create" class="personal-link">원클릭 만들기 열기</a></p>';
+      return;
+    }
+    // 시범 링크는 누리원 자체 경로(/try/토큰)만 쓴다. 다른 값이면 링크를 그리지 않는다.
+    const link = typeof latest.link==='string'&&/^\/try\/[\w-]{16,}$/.test(latest.link)?latest.link:'';
+    const expires = link&&latest.expiresAt&&!Number.isNaN(Date.parse(latest.expiresAt))?createWhen.format(new Date(latest.expiresAt)):'';
+    homeCreate.innerHTML = head+'<div class="personal-home-create-card">'+
+      '<p class="personal-home-create-title">'+esc(latest.title)+'</p>'+
+      '<p class="personal-row-meta">'+esc(latest.kindLabel)+' · '+(link?(expires?'링크 만료 '+esc(expires):'시범 링크 있음'):'시범 링크 꺼짐')+'</p>'+
+      (link?'<a class="btn primary" href="'+esc(link)+'" target="_blank" rel="noopener noreferrer" data-home-create-link>시범 링크 열기</a>':'')+
+      '</div>';
+  }
+  async function loadHomeCreate() {
+    const owner = accountId;
+    if(!homeCreate?.isConnected||!ready||!owner)return;
+    homeCreateRead?.abort();
+    const read = homeCreateRead = new AbortController();
+    try {
+      const response = await fetch('/api/personal/create',{cache:'no-store',credentials:'same-origin',signal:read.signal,headers:{'X-Personal-Account':owner}});
+      const result = response.ok ? await response.json() : null;
+      if(read.signal.aborted||homeCreateRead!==read||owner!==accountId||!ready)return;
+      if(!Array.isArray(result?.creations))throw Error('unavailable');
+      const wasHidden = homeCreate.hidden;
+      paintHomeCreate(result.creations);
+      homeCreate.hidden = false;
+      if(wasHidden&&view==='home')arrive(homeCreate);
+    } catch {
+      if(homeCreateRead===read&&!read.signal.aborted)clearHomeCreate();
+    } finally {
+      if(homeCreateRead===read)homeCreateRead=null;
     }
   }
 
@@ -815,6 +867,7 @@
     window.NuriPersonalSites?.suspend?.();
     window.NuriPersonalRevenue?.suspend?.();
     window.NuriPersonalCreate?.suspend?.();
+    clearHomeCreate();
     window.NuriConnectorWorkflow?.suspend?.();
     window.NuriPersonalAI?.suspend?.();
     window.NuriWorkbench?.suspend();
