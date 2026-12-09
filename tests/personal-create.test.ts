@@ -7,7 +7,7 @@ import {NextRequest} from 'next/server';
 import {GET as list, POST as act} from '../src/app/api/personal/create/route';
 import {GET as tryLink} from '../src/app/try/[token]/route';
 import {POST as configure} from '../src/app/api/personal/ai/providers/route';
-import {checkHtml, draftContent, parseJson, previewPolicy, validateContent} from '../src/lib/personal-create';
+import {applyEdits, checkHtml, describeChanges, draftContent, parseJson, previewPolicy, validateContent, validateRefine} from '../src/lib/personal-create';
 import {renderCreation, type CreateKind} from '../src/lib/personal-create-templates';
 
 // 원클릭 만들기 서버: 요청 하나 = 결과 하나, AI 검증·수정·제공자 전환, 시범 링크 격리·만료·공유 끄기, 계정 분리.
@@ -68,6 +68,32 @@ test('template content validates, renders offline and passes every self-check fo
   assert.match(previewPolicy,/form-action 'none'/);
 });
 
+test('revision edits merge only into existing paths, are re-validated and summarised without another AI call', () => {
+  const shop = validateContent('shop',draftContent('shop','제주 감귤 잼')).content as unknown as Record<string,unknown>;
+  const ok = applyEdits(shop as never,{edits:[{path:'palette.accent',value:'#2f9e44'},{path:'products[0].price',value:9000},{path:'faq[1]',value:{q:'선물 포장 되나요?',a:'예시 답변입니다.'}}]});
+  assert.deepEqual(ok.problems,[]);
+  assert.equal((ok.merged!.palette as {accent:string}).accent,'#2f9e44');
+  assert.equal((shop.palette as {accent:string}).accent,'#2f6f5e','original content is not mutated');
+  const after = validateContent('shop',ok.merged).content;
+  assert.deepEqual(describeChanges(shop,after),['강조색: #2f6f5e → #2f9e44','상품 1 가격: 12,000 → 9,000','자주 묻는 질문 1개 → 2개']);
+  // 없는 키·범위 밖 항목·프로토타입 경로·빈 목록은 병합하지 않고 이유를 돌려준다.
+  for (const bad of [{edits:[{path:'newKey',value:1}]},{edits:[{path:'products[9].price',value:1}]},{edits:[{path:'__proto__.x',value:1}]},
+    {edits:[{path:'constructor',value:1}]},{edits:[]},{edits:[{path:'brand'}]},{}]) {
+    const result = applyEdits(shop as never,bad);
+    assert.equal(result.merged,null,JSON.stringify(bad));
+    assert.ok(result.problems.length>0);
+  }
+  assert.equal(({} as Record<string,unknown>).x,undefined,'no prototype pollution');
+  // 긴 문구는 값 대신 '문구 수정'으로, 많이 바뀌면 나머지를 묶어서 보여 준다.
+  const long = describeChanges({intro:'짧은 소개'},{intro:'아주 길게 바뀐 소개 문구입니다. 스물네 글자를 넘어갑니다.'});
+  assert.deepEqual(long,['소개 문구 수정']);
+  const many = describeChanges({items:Array.from({length:14},(_,i)=>i)},{items:Array.from({length:14},(_,i)=>i+1)});
+  assert.equal(many.length,10);
+  assert.equal(many.at(-1),'그 밖에 5곳');
+  assert.deepEqual(validateRefine({brief:'짧음'}).problems.length>0,true);
+  assert.deepEqual(validateRefine({brief:'제주 감귤로 만든 수제 잼을 선물용으로 파는 쇼핑몰',added:['가격대 1~4만 원'],questions:['정기배송 주기는요?']}).problems,[]);
+});
+
 test('one-click creation is idempotent, verifies and repairs AI output, falls back across providers and isolates trial links', async () => {
   const database = new PGlite();
   const g = globalThis as typeof globalThis & {nhPool?:unknown};
@@ -79,6 +105,8 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   const calls:Array<{provider:Provider;kind:string}> = [];
   const replies:Partial<Record<Provider,Array<string|number>>> = {};
   let stall:((signal:AbortSignal)=>void)|null = null;
+  let hold:Promise<void>|null = null;
+  const prompts:string[] = [];
   // Jev(TypeSafe) 가짜 응답: 회차마다 질문별 noul 값을 하나씩 꺼내 쓴다. 숫자 하나면 HTTP 상태 코드로 응답한다.
   const jevReplies:Array<Record<string,number>|number> = [];
   const jevCalls:Array<{auth:string;body:{model:string;state:{request:string};questions:Record<string,{type:string;instructions:string}>}}> = [];
@@ -112,6 +140,8 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
       const payload = JSON.parse(String(init?.body));
       const prompt = JSON.stringify(payload);
       calls.push({provider,kind:/"kind"|쇼핑몰/.test(prompt)?'create':'other'});
+      prompts.push(prompt);
+      if (hold) await hold;
       if (stall) {
         const signal = init!.signal!;
         stall(signal);
@@ -278,6 +308,99 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal((await json(await create('owner','motion','draft'))).status,'ready');
     assert.equal(jevCalls.length,jevBefore);
     await json(await act(request('owner',{action:'jev-remove'})));
+    tick();
+
+    // 8-2. 고쳐 만들기: 원본 내용에 편집만 병합하고 다시 검증한 새 판을 만든다. 원본과 링크는 그대로 남는다.
+    const revise = (account:Account, parentId:string, instruction:string, source = 'openai', requestId:string = randomUUID(), extra:object = {}) =>
+      act(request(account,{action:'create',requestId,parentId,instruction,source,...extra}));
+    await json(await revise('owner',shopId,'가격을 낮춰 주세요','draft'),409);
+    await json(await revise('owner',shopId,'가'),400);
+    await json(await revise('owner',randomUUID(),'가격을 낮춰 주세요'),404);
+    await json(await revise('friend',shopId,'가격을 낮춰 주세요'),404);
+    const beforeRevise = await count();
+    replies.openai = [JSON.stringify({edits:[{path:'palette.accent',value:'#2f9e44'},{path:'products[0].price',value:9000}]})];
+    const revisedId = randomUUID();
+    const revised = await json(await revise('owner',shopId,'첫 상품 가격을 9천 원으로, 색은 초록 계열로','openai',revisedId,{kind:'poster',brief:'무시되어야 하는 요청'}));
+    assert.equal(revised.status,'ready',revised.error);
+    assert.equal(revised.kind,'shop','kind comes from the parent');
+    assert.equal(revised.brief,'제주 감귤로 만든 수제 잼 쇼핑몰','brief comes from the parent');
+    assert.equal(revised.parentId,shopId);
+    assert.equal(revised.instruction,'첫 상품 가격을 9천 원으로, 색은 초록 계열로');
+    assert.deepEqual(revised.changes,['강조색: #2f6f5e → #2f9e44','상품 1 가격: 12,000 → 9,000']);
+    assert.equal(revised.revisable,true);
+    assert.notEqual(revised.link,made.shop.link);
+    assert.match(await (await open(revised.link)).text(),/9,000원/);
+    assert.match(prompts.at(-1)!,/<current>/);
+    assert.match(prompts.at(-1)!,/첫 상품 가격을 9천 원으로/);
+    assert.doesNotMatch(prompts.at(-1)!,/무시되어야 하는 요청/);
+    assert.equal((await open(made.shop.link)).status,200,'parent link still works');
+    assert.equal(await count(),beforeRevise+1);
+    // 같은 요청 ID를 다른 지시에 다시 쓰면 거절하고, 같은 지시면 같은 결과를 돌려준다.
+    await json(await revise('owner',shopId,'다른 지시입니다','openai',revisedId),409);
+    assert.equal((await json(await revise('owner',shopId,'첫 상품 가격을 9천 원으로, 색은 초록 계열로','openai',revisedId))).link,revised.link);
+    tick();
+    // 없는 위치를 고치려 하면 문제 목록으로 한 번 더 요청하고, 그 요청도 편집 목록 형식을 유지한다.
+    replies.openai = [JSON.stringify({edits:[{path:'products[30].price',value:1}]}),JSON.stringify({edits:[{path:'tagline',value:'아침마다 꺼내 먹는 감귤 잼'}]})];
+    const second = await json(await revise('owner',revised.id,'대표 문구를 아침 이미지로'));
+    assert.equal(second.status,'ready',second.error);
+    assert.equal(second.rounds,2);
+    assert.equal(second.parentId,revised.id,'revisions chain from the child');
+    assert.match(prompts.at(-1)!,/편집 목록 JSON/);
+    assert.deepEqual(second.changes,['대표 문구 문구 수정']);
+    // 아무것도 바꾸지 않는 편집만 세 번 오면 422로 실패한다(바뀌지 않은 결과를 새 판으로 꾸미지 않는다).
+    const same = JSON.stringify({edits:[{path:'palette.accent',value:'#2f9e44'}]});
+    replies.openai = [same,same,same];
+    replies.anthropic = [same,same,same];
+    const unchanged = await json(await revise('owner',revised.id,'색을 초록으로'),422);
+    assert.match(unchanged.error,/바뀐 값이 없습니다/);
+    tick();
+    // 고쳐 만들기 전에 만든 결과(내용 없음)는 이유와 함께 거절하고, 목록에서도 고칠 수 없다고 알린다.
+    await database.query("UPDATE nh_documents SET data=data-'content' WHERE id=$1",[users.owner.id+':'+made.landing.id]);
+    assert.match((await json(await revise('owner',made.landing.id,'헤드라인을 짧게'),409)).error,/새로 만든 뒤 고쳐/);
+    assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===made.landing.id).revisable,false);
+    tick();
+
+    // 8-3. Jev 지적을 고치려던 회차가 형식에서 깨지면 실패하지 않고 직전 결과를 쓰며 그 사실을 표시한다.
+    await json(await act(request('owner',{action:'jev-save',apiKey:jevKey})));
+    replies.openai = [JSON.stringify(draftContent('landing','세무 상담')),'{}','{}'];
+    jevReplies.push({...low,exaggeration:.95});
+    const kept = await json(await create('owner','landing','openai'));
+    assert.equal(kept.status,'ready',kept.error);
+    assert.equal(kept.checks.find((c:{id:string})=>c.id==='fallback').warn,true);
+    assert.equal(kept.checks.find((c:{id:string})=>c.id==='jev-exaggeration').warn,true);
+    await json(await act(request('owner',{action:'jev-remove'})));
+    tick();
+
+    // 8-4. 요청 다듬기: 저장하지 않고 제안만 돌려준다. AI가 필요하고, 형식이 두 번 틀리면 422.
+    const refineBody = (source:string, brief = '감귤 잼 쇼핑몰') => request('owner',{action:'refine',kind:'shop',brief,source});
+    await json(await act(refineBody('draft')),409);
+    const beforeRefine = await count();
+    replies.openai = [JSON.stringify({brief:'제주 감귤로 만든 수제 잼을 선물용·정기배송으로 파는 쇼핑몰. 30~40대 선물 구매자 대상, 따뜻하고 깔끔한 분위기.',added:['대상: 30~40대 선물 구매자'],questions:['정기배송 주기는 어떻게 할까요?']})];
+    const refined = await json(await act(refineBody('openai')));
+    assert.match(refined.brief,/정기배송/);
+    assert.deepEqual(refined.questions,['정기배송 주기는 어떻게 할까요?']);
+    assert.equal(refined.provider,'openai');
+    assert.match(prompts.at(-1)!,/감귤 잼 쇼핑몰/);
+    assert.equal(await count(),beforeRefine,'refine writes nothing');
+    replies.openai = ['형식 없음','{"brief":"짧"}'];
+    replies.anthropic = [500];
+    assert.match((await json(await act(refineBody('openai')),422)).error,/형식이 맞지 않습니다/);
+    tick();
+
+    // 8-5. 멈춘 요청을 다른 실행이 이어받으면, 늦게 끝난 이전 실행은 결과를 덮어쓰지 못한다.
+    let release:()=>void = () => undefined;
+    hold = new Promise<void>(resolve=>{release = resolve;});
+    replies.openai = [JSON.stringify(draftContent('poster','늦은 실행'))];
+    const lateId = randomUUID();
+    const late = create('owner','poster','openai',lateId,'늦게 끝나는 포스터');
+    while (!calls.length || prompts.at(-1)!.indexOf('늦게 끝나는 포스터')<0) await new Promise(r=>setTimeout(r,5));
+    await database.query("UPDATE nh_documents SET data=jsonb_set(data,'{version}','7'::jsonb) WHERE id=$1",[users.owner.id+':'+lateId]);
+    hold = null;
+    release();
+    assert.match((await json(await late,409)).error,/다른 화면에서 이어서/);
+    const lateRow = (await database.query<{data:{version:number;status:string}}>("SELECT data FROM nh_documents WHERE id=$1",[users.owner.id+':'+lateId])).rows[0].data;
+    assert.deepEqual([lateRow.version,lateRow.status],[7,'running'],'retaken record untouched');
+    await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+lateId]);
     tick();
 
     // 9. 공유 끄기·다시 만들기·만료·삭제는 버전으로 보호되고 이전 링크는 바로 막힌다.
