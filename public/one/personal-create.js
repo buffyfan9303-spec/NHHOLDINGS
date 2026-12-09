@@ -13,6 +13,18 @@
   let root, owner = null, controller = null, state = null, busy = false, requestId = null, last = null;
   // 고쳐 만들기 입력은 목록을 다시 그려도 남도록 따로 둔다(같은 지시로 다시 누르면 같은 요청 ID).
   let revise = null, undoBrief = null;
+  // 펼친 판 묶음(원본 ID)과 경과 시간 타이머. 목록을 다시 그려도 펼친 상태는 유지한다.
+  const openFamilies = new Set();
+  let ticker = null;
+  // 종류별 작은 아이콘(장식). 이름은 옆 글자가 알려 주므로 화면 읽기 프로그램에는 숨긴다.
+  const kindIcons = {
+    shop:'<path d="M5 8h14l-1.2 12H6.2L5 8z"/><path d="M9 10V6.5a3 3 0 0 1 6 0V10"/>',
+    landing:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 13h7M7 16.5h10"/>',
+    app:'<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18h3"/>',
+    poster:'<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="9.5" cy="8.5" r="1.6"/><path d="m4 17 5-5 4 4 2-2 5 5"/>',
+    motion:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9.2 5 2.8-5 2.8z"/>',
+  };
+  const steps = ['요청 정리', '내용 만들기', '검사·수정', '화면·링크'];
   const revisePlaceholders = {
     shop:'예: 첫 상품 가격을 9천 원으로 낮추고, 색을 초록 계열로 바꿔 주세요.',
     landing:'예: 헤드라인을 더 짧게, 특징에 주말 상담 가능을 추가해 주세요.',
@@ -50,6 +62,27 @@
 
   function absolute(link) { return new URL(link, location.origin).href; }
 
+  function icon(paths, cls) {
+    const span = el('span', null, cls);
+    span.setAttribute('aria-hidden', 'true');
+    span.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">' + paths + '</svg>';
+    return span;
+  }
+
+  // 진행 표시: 서버가 단계별 진행을 알려 주지 않으므로 지금 단계를 지어내지 않는다.
+  // 순서만 보여 주고, 화면에서 센 경과 시간만 표시한다(읽기 프로그램에는 role=status 문장이 따로 알린다).
+  function progress(on) {
+    clearInterval(ticker); ticker = null;
+    const box = root?.querySelector('[data-create-progress]');
+    if (!box) return;
+    box.hidden = !on;
+    if (!on) return;
+    const out = box.querySelector('[data-create-elapsed]'), started = Date.now();
+    const tick = () => { const s = Math.floor((Date.now() - started) / 1000); out.textContent = '경과 시간 ' + (s < 60 ? s + '초' : Math.floor(s / 60) + '분 ' + (s % 60) + '초'); };
+    tick();
+    ticker = setInterval(tick, 1000);
+  }
+
   function card(item, featured) {
     const node = el('article', null, 'create-card' + (featured ? ' is-featured' : ''));
     node.dataset.createId = item.id;
@@ -63,25 +96,18 @@
       head.append(el('p', '고친 판' + (origin ? ' · 원본: ' + origin.title : '') + (item.instruction ? ' · 지시: ' + item.instruction : ''), 'create-meta create-lineage'));
     }
     node.append(head);
-    if (item.status === 'ready' && item.changes?.length) {
-      const shown = featured ? item.changes : item.changes.slice(0, 2);
-      const changes = el('ul', null, 'create-changes');
-      changes.setAttribute('aria-label', '바뀐 점');
-      shown.forEach((text, i) => { const li = el('li', text); li.style.setProperty('--i', String(i)); changes.append(li); });
-      if (shown.length < item.changes.length) changes.append(el('li', '외 ' + (item.changes.length - shown.length) + '개'));
-      node.append(el('p', '바뀐 점', 'create-label'), changes);
-    }
     if (item.status === 'failed') node.append(el('p', item.error || '만들지 못했습니다.', 'create-error'));
     if (item.status === 'running') node.append(el('p', '만드는 중입니다. 잠시 후 새로고침해 주세요.', 'create-meta'));
     if (item.status === 'ready') {
       const actions = el('div', null, 'create-actions');
+      let expiry = null;
       if (item.link) {
         const open = el('a', '시범 링크 열기', 'btn primary');
         open.href = item.link; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.dataset.createLink = '';
         const share = el('button', '링크 복사', 'btn'); share.type = 'button';
         share.addEventListener('click', () => copy(absolute(item.link), share));
         actions.append(open, share, button('링크 끄기', () => change(item, 'unshare', '시범 링크를 껐습니다.')));
-        node.append(el('p', '링크 만료: ' + when.format(new Date(item.expiresAt)) + ' · 링크를 아는 사람은 로그인 없이 볼 수 있습니다.', 'create-meta'));
+        expiry = el('p', '링크 만료: ' + when.format(new Date(item.expiresAt)) + ' · 링크를 아는 사람은 로그인 없이 볼 수 있습니다.', 'create-meta create-expiry');
       } else actions.append(button('시범 링크 만들기', () => change(item, 'share', '새 시범 링크를 만들었습니다.')));
       if (item.revisable && state?.providers?.length) {
         const open = revise?.id === item.id;
@@ -94,10 +120,22 @@
         toggle.dataset.createRevise = '';
         actions.append(toggle);
       }
+      // 위계: 제목 → 링크 동작 → 바뀐 점 → 자체 검사 → 프롬프트.
       node.append(actions);
+      if (expiry) node.append(expiry);
       if (item.revisable && revise?.id === item.id) node.append(reviseForm(item));
       if (featured && !item.revisable) node.append(el('p', '이 결과는 고쳐 만들기 기능 전에 만들어 내용이 남아 있지 않습니다. 같은 요청으로 새로 만들면 고칠 수 있습니다.', 'create-meta'));
       else if (featured && !state?.providers?.length) node.append(el('p', 'AI 비서 → API 설정에서 AI를 연결하면 이 결과를 말로 고쳐 새 판을 만들 수 있습니다.', 'create-meta'));
+      if (item.changes?.length) {
+        const shown = featured ? item.changes : item.changes.slice(0, 2);
+        const changes = el('ul', null, 'create-changes');
+        changes.setAttribute('aria-label', '바뀐 점');
+        shown.forEach((text, i) => { const li = el('li', text); li.style.setProperty('--i', String(i)); changes.append(li); });
+        if (shown.length < item.changes.length) changes.append(el('li', '외 ' + (item.changes.length - shown.length) + '개'));
+        const box = el('div', null, 'create-section');
+        box.append(el('p', '바뀐 점', 'create-label'), changes);
+        node.append(box);
+      }
       if (featured && item.checks?.length) {
         const checks = el('ul', null, 'create-checks');
         checks.setAttribute('aria-label', '자체 검사');
@@ -108,7 +146,9 @@
           if (check.skipped) li.dataset.skipped = '';
           checks.append(li);
         }
-        node.append(el('p', '자체 검사' + (item.rounds > 1 ? ' · AI에 ' + (item.rounds - 1) + '회 수정 요청' : ''), 'create-label'), checks);
+        const box = el('div', null, 'create-section');
+        box.append(el('p', '자체 검사' + (item.rounds > 1 ? ' · AI에 ' + (item.rounds - 1) + '회 수정 요청' : ''), 'create-label'), checks);
+        node.append(box);
       }
       for (const [key, label] of [['imagePrompt', '이미지 생성 AI용 프롬프트'], ['videoPrompt', '영상 생성 AI용 프롬프트']]) {
         if (!featured || !item[key]) continue;
@@ -159,7 +199,8 @@
     revise.requestId ??= uuid();
     const account = owner, signal = controller.signal, draft = revise;
     setBusy(true);
-    status('‘' + item.title + '’을(를) 고치는 중입니다. 바뀐 값만 반영해 다시 검사합니다. 1~2분 걸릴 수 있습니다.', 'pending');
+    status('‘' + item.title + '’을(를) 고치는 중입니다. 바뀐 값만 반영해 다시 검사하며 1~2분 걸릴 수 있습니다.', 'pending');
+    progress(true);
     try {
       const result = await call({action:'create', requestId:draft.requestId, parentId:item.id, instruction, source}, signal);
       if (signal.aborted || owner !== account) return;
@@ -172,7 +213,7 @@
       status(error.message + ' 적은 지시는 그대로 두었습니다. 다시 누르면 같은 요청으로 이어서 만듭니다.', 'error');
       void load();
     } finally {
-      if (!signal.aborted && owner === account) setBusy(false);
+      if (!signal.aborted && owner === account) { setBusy(false); progress(false); }
     }
   }
 
@@ -243,8 +284,66 @@
     paintJev();
     result.replaceChildren(...(last ? [card(last, true)] : []));
     const rest = state.creations.filter(item => item.id !== last?.id);
-    list.replaceChildren(...(rest.length ? rest.map(item => card(item, false)) : last ? [] : [el('p', '아직 만든 결과가 없습니다.', 'create-meta')]));
+    list.replaceChildren(...(rest.length ? families(rest).map(family) : last ? [] : [empty()]));
     root.querySelector('.create-list-title').hidden = !!last && !rest.length;
+  }
+
+  function empty() {
+    const box = el('div', null, 'create-empty');
+    box.append(icon('<rect x="4" y="5" width="16" height="14" rx="2" stroke-dasharray="3 2.4"/><path d="M12 9v6M9 12h6"/>', 'create-empty-icon'),
+      el('p', '아직 만든 결과가 없습니다', 'create-empty-title'),
+      el('p', '종류를 고르고 요청을 적어 ‘한 번에 만들기’를 누르면 결과와 시범 링크가 여기에 쌓입니다.', 'create-meta'));
+    return box;
+  }
+
+  // 고친 판 묶기: 같은 원본에서 나온 판을 한 묶음으로 모은다. 원본이 지워진 판은 따로 보인다.
+  // 묶음 맨 위에는 가장 최근 판을 두고, 이전 판은 펼쳐서 본다.
+  function families(items) {
+    const byId = new Map(state.creations.map(item => [item.id, item]));
+    const rootOf = item => {
+      const seen = new Set([item.id]);
+      let current = item;
+      while (current.parentId && byId.has(current.parentId) && !seen.has(current.parentId)) { current = byId.get(current.parentId); seen.add(current.id); }
+      return current.id;
+    };
+    const groups = new Map();
+    for (const item of items) {
+      const key = rootOf(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    const time = item => Date.parse(item.createdAt) || 0;
+    return [...groups].map(([key, members]) => ({key, members:members.sort((a, b) => time(b) - time(a))}));
+  }
+
+  function family({key, members}) {
+    const [head, ...older] = members;
+    const node = card(head, false);
+    if (!older.length) return node;
+    node.querySelector('.create-card-head').append(el('p', '판 ' + members.length + '개', 'create-badge'));
+    const wrap = el('div', null, 'create-family');
+    wrap.dataset.createFamily = key;
+    const open = openFamilies.has(key) || older.some(item => item.id === revise?.id);
+    const region = el('div', null, 'create-versions');
+    region.id = 'create-versions-' + key;
+    region.setAttribute('role', 'group');
+    region.setAttribute('aria-label', '이전 판 ' + older.length + '개');
+    region.hidden = !open;
+    region.append(...older.map(item => card(item, false)));
+    const toggle = el('button', null, 'create-versions-toggle');
+    toggle.type = 'button';
+    toggle.dataset.createVersions = '';
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-controls', region.id);
+    toggle.append(icon('<path d="m9 6 6 6-6 6"/>', 'create-chevron'), el('span', '이전 판 ' + older.length + '개'));
+    toggle.addEventListener('click', () => {
+      const next = toggle.getAttribute('aria-expanded') !== 'true';
+      if (next) openFamilies.add(key); else openFamilies.delete(key);
+      toggle.setAttribute('aria-expanded', String(next));
+      region.hidden = !next;
+    });
+    wrap.append(node, toggle, region);
+    return wrap;
   }
 
   async function load(message, tone) {
@@ -315,7 +414,8 @@
     requestId ??= uuid();
     const account = owner, signal = controller.signal;
     setBusy(true);
-    status(object(kinds[kind][0]) + ' 만드는 중입니다. 내용 생성 → 검증·수정 → 화면 만들기 → 시범 링크 순서로 진행하며 AI를 쓰면 1~3분 걸릴 수 있습니다.', 'pending');
+    status(object(kinds[kind][0]) + ' 만드는 중입니다. AI를 쓰면 1~3분 걸릴 수 있습니다.', 'pending');
+    progress(true);
     try {
       const result = await call({action:'create', requestId, kind, brief, source}, signal);
       if (signal.aborted || owner !== account) return;
@@ -329,7 +429,7 @@
       status(error.message + ' 적은 내용과 선택은 그대로 두었습니다. 다시 누르면 같은 요청으로 이어서 만듭니다.', 'error');
       void load();
     } finally {
-      if (!signal.aborted && owner === account) setBusy(false);
+      if (!signal.aborted && owner === account) { setBusy(false); progress(false); }
     }
   }
 
@@ -342,8 +442,9 @@
     for (const [id, [label, desc]] of Object.entries(kinds)) {
       const option = el('label', null, 'create-kind');
       const input = el('input'); input.type = 'radio'; input.name = 'kind'; input.value = id; input.checked = id === 'shop';
-      const text = el('span'); text.append(el('strong', label), el('small', desc));
-      option.append(input, text);
+      const text = el('span', null, 'create-kind-text'); text.append(el('strong', label), el('small', desc));
+      option.dataset.kind = id;
+      option.append(input, icon(kindIcons[id], 'create-kind-icon'), text);
       fieldset.append(option);
     }
     const brief = el('label', '요청 내용');
@@ -390,10 +491,28 @@
     head.append(h2);
     const lead = el('p', '요청을 적고 한 번 누르면 쇼핑몰·웹페이지·앱·포스터·모션 시안과 바로 열 수 있는 시범 링크를 받습니다. AI가 만든 내용은 검증을 통과해야 화면으로 만들어집니다.', 'create-lead');
     const statusNode = el('p', null, 'personal-message create-status'); statusNode.setAttribute('role', 'status'); statusNode.dataset.createStatus = '';
+    const progressBox = el('div', null, 'create-progress'); progressBox.dataset.createProgress = ''; progressBox.hidden = true;
+    const progressHead = el('p', null, 'create-progress-head');
+    const elapsed = el('span', '경과 시간 0초', 'create-elapsed'); elapsed.dataset.createElapsed = '';
+    const dot = el('span', null, 'create-progress-dot'); dot.setAttribute('aria-hidden', 'true');
+    progressHead.append(dot, el('strong', '진행 중'), elapsed);
+    const stepList = el('ol', null, 'create-steps');
+    stepList.setAttribute('aria-label', '진행 순서');
+    steps.forEach(text => stepList.append(el('li', text)));
+    progressBox.append(progressHead, stepList, el('p', '지금 어느 단계인지는 서버가 알려 주지 않아 순서만 보여 드립니다.', 'create-meta'));
     const result = el('section'); result.dataset.createResult = ''; result.setAttribute('aria-label', '방금 만든 결과');
     const listHead = el('h3', '만든 결과', 'create-list-title');
     const list = el('div', null, 'create-list'); list.dataset.createList = '';
-    return [head, lead, form, statusNode, result, listHead, list];
+    // 넓은 화면에서는 왼쪽 입력, 오른쪽 진행·결과·목록(위에 고정). 좁은 화면에서는 같은 순서로 한 줄.
+    const compose = el('div', null, 'create-compose');
+    compose.append(form);
+    // 상태·진행 표시는 결과 쪽 맨 위에 둔다: 넓은 화면에서도 고정된 오른쪽 위에서 늘 보인다.
+    const output = el('div', null, 'create-output');
+    output.dataset.createOutput = '';
+    output.append(statusNode, progressBox, result, listHead, list);
+    const layout = el('div', null, 'create-layout');
+    layout.append(compose, output);
+    return [head, lead, layout];
   }
 
   window.NuriPersonalCreate = {
@@ -402,6 +521,7 @@
       if (!root || !window.NuriPersonalAccount) return;
       if (owner === window.NuriPersonalAccount && state) { void load(); return; }
       controller?.abort();
+      clearInterval(ticker); ticker = null; openFamilies.clear();
       controller = new AbortController();
       owner = window.NuriPersonalAccount; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root.replaceChildren(...template());
@@ -410,7 +530,7 @@
       await load();
     },
     suspend() {
-      controller?.abort(); controller = null; owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
+      controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root?.replaceChildren();
     },
   };
