@@ -335,6 +335,24 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.doesNotMatch(prompts.at(-1)!,/무시되어야 하는 요청/);
     assert.equal((await open(made.shop.link)).status,200,'parent link still works');
     assert.equal(await count(),beforeRevise+1);
+    assert.deepEqual(revised.revertible,[true,true]);
+    // 바뀐 점 하나만 되돌리기: AI를 부르지 않고 고른 위치만 바로 앞 판 값으로 돌린 새 판을 만든다.
+    tick();
+    const aiBefore = calls.length;
+    await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:revised.id,revert:['shippingFee'],source:'draft'})),400);
+    await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:shopId,revert:['palette.accent'],source:'draft'})),400);
+    const undone = await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:revised.id,revert:['palette.accent'],source:'draft'})));
+    assert.equal(undone.status,'ready',undone.error);
+    assert.equal(calls.length,aiBefore,'revert never calls AI');
+    assert.deepEqual(undone.changes,['강조색: #2f9e44 → #2f6f5e']);
+    assert.match(undone.instruction,/^되돌리기: 강조색/);
+    assert.equal(undone.parentId,revised.id);
+    assert.equal(undone.source,'openai');
+    const undoneHtml = await (await open(undone.link)).text();
+    assert.match(undoneHtml,/9,000원/,'other change kept');
+    assert.match(undoneHtml,/#2f6f5e/i);
+    await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+undone.id]);
+    tick();
     // 같은 요청 ID를 다른 지시에 다시 쓰면 거절하고, 같은 지시면 같은 결과를 돌려준다.
     await json(await revise('owner',shopId,'다른 지시입니다','openai',revisedId),409);
     assert.equal((await json(await revise('owner',shopId,'첫 상품 가격을 9천 원으로, 색은 초록 계열로','openai',revisedId))).link,revised.link);
