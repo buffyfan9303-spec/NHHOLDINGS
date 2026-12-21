@@ -146,7 +146,8 @@
 #workbench .workbench-check input{width:18px;height:18px;flex:none;margin:0}
 
 #workbench .workbench-week-project{display:grid;gap:4px;max-inline-size:24rem;margin-block:8px 4px}
-#workbench .workbench-week-project select{min-height:44px;padding:7px 36px 7px 10px;border:1px solid var(--line);border-radius:7px;color:var(--ink);background:var(--surface);appearance:none;background-image:linear-gradient(45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%),linear-gradient(-45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%);background-position:right 20px center,right 15px center;background-repeat:no-repeat;background-size:6px 6px}
+#workbench :is(.workbench-week-project,.personal-form) select{min-height:44px;padding:7px 36px 7px 10px;border:1px solid var(--line);border-radius:7px;color:var(--ink);background:var(--surface);appearance:none;background-image:linear-gradient(45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%),linear-gradient(-45deg,transparent 43%,var(--muted) 44% 59%,transparent 60%);background-position:right 20px center,right 15px center;background-repeat:no-repeat;background-size:6px 6px}
+#workbench .personal-form select{border-radius:8px;background-color:var(--inset)}
 .workbench-week-navigation{display:flex;align-items:center;flex-wrap:wrap;column-gap:16px}
 .workbench-week-navigation p{margin-block:0}
 #workbench :is(.workbench-week-navigation,.workbench-week-tools) .btn,
