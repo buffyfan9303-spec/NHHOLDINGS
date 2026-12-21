@@ -12,7 +12,7 @@ const manual=new Set(['cloud-integration.cjs','dashboard-layout.cjs','studio-int
 const [group='all',shard='1/1']=process.argv.slice(2),[part,total]=shard.split('/').map(Number);
 if(!['unit','one','client','all'].includes(group)||!(part>=1&&part<=total))throw new Error('usage: node tests/run.mjs [unit|one|client|all] [shard/total]');
 
-const files=readdirSync('tests').filter(name=>/\.(cjs|ts)$/.test(name)&&!manual.has(name)).sort();
+const files=readdirSync('tests').filter(name=>/\.(cjs|ts)$/.test(name)&&!/-fixture\./.test(name)&&!manual.has(name)).sort();
 const isUnit=name=>/\.(test|integration)\.ts$/.test(name);
 const isClient=name=>!isUnit(name)&&readFileSync('tests/'+name,'utf8').includes('@playwright/test');
 const groups={unit:files.filter(isUnit),one:files.filter(name=>!isUnit(name)&&!isClient(name)),client:files.filter(isClient)};
