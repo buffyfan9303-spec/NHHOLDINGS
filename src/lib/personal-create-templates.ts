@@ -99,8 +99,10 @@ const trialNote = '누리원 원클릭 만들기로 만든 시범 페이지입�
 function thumb(name:string,index:number){
   const hue=(index*47+18)%360;
   // 상품 이름이 같은 말로 시작하는 경우가 많아 마지막 낱말의 첫 글자를 쓴다(기본·프리미엄·세트가 서로 구별되게).
-  const words=name.trim().split(/\s+/).filter(Boolean);
-  const letter=esc([...(words.at(-1)??'')][0]??'·');
+  // 용량·개수처럼 숫자가 든 낱말과 단위만 있는 낱말은 건너뛴다("잼 200g" → 잼).
+  const words=name.trim().split(/\s+/).filter(word=>/\p{L}/u.test(word));
+  const main=words.filter(word=>!/\d/.test(word)&&!/^(?:k?g|m?l|[개병팩입매장봉]|개입)$/i.test(word));
+  const letter=esc((main.at(-1)??words[0]??'').match(/\p{L}/u)?.[0]??'·');
   return '<svg viewBox="0 0 320 240" role="img" aria-label="'+esc(name)+' 이미지 자리" focusable="false"><defs><linearGradient id="g'+index+'" x1="0" y1="0" x2="1" y2="1">'+
     '<stop offset="0" stop-color="hsl('+hue+' 46% 82%)"/><stop offset="1" stop-color="hsl('+((hue+40)%360)+' 42% 66%)"/></linearGradient></defs>'+
     '<rect width="320" height="240" fill="url(#g'+index+')"/><circle cx="252" cy="58" r="74" fill="hsl('+hue+' 50% 92% / .55)"/>'+
@@ -302,25 +304,38 @@ function motifShapes(motif:PosterContent['motif'],accent:string,foreground:strin
 }
 
 // 포스터는 1080×1350 SVG 하나. 글자는 SVG text라 줄바꿈을 직접 나눈다(한국어는 어절 단위).
-function lines(text:string,max:number,limit:number){
+function lines(text:string,max:number){
   const words=text.split(/\s+/).filter(Boolean);const out:string[]=[];let current='';
   for(const word of words){
     if(!current){current=word;continue;}
     if([...(current+' '+word)].length<=max)current+=' '+word;else{out.push(current);current=word;}
   }
   if(current)out.push(current);
-  return out.flatMap(line=>{const chars=[...line];const parts=[];for(let i=0;i<chars.length;i+=max)parts.push(chars.slice(i,i+max).join(''));return parts;}).slice(0,limit);
+  return out.flatMap(line=>{const chars=[...line];const parts=[];for(let i=0;i<chars.length;i+=max)parts.push(chars.slice(i,i+max).join(''));return parts;});
 }
+// 글자를 잘라 버리지 않는다: 정해진 줄 수에 안 들어가면 글자 크기를 한 단계씩 줄인다. [한 줄 글자 수, 크기, 줄 간격, 최대 줄 수]
+type Step=readonly [max:number,size:number,leading:number,limit:number];
+const headSteps:readonly Step[]=[[9,112,124,4],[11,90,102,4],[13,76,88,5]];
+const subSteps:readonly Step[]=[[20,40,52,3],[24,34,42,4],[30,28,36,4]];
+function fit(text:string,steps:readonly Step[]){
+  for(const [max,size,leading,limit] of steps){const rows=lines(text,max);if(rows.length<=limit)return {rows,size,leading,whole:true};}
+  const [max,size,leading,limit]=steps[steps.length-1];
+  return {rows:lines(text,max).slice(0,limit),size,leading,whole:false};
+}
+export const posterFits=(c:Pick<PosterContent,'headline'|'subline'>)=>({headline:fit(c.headline,headSteps).whole,subline:fit(c.subline,subSteps).whole});
 
 export function posterSvg(c:PosterContent){
   const {background,foreground,accent}=c.palette;
-  const head=lines(c.headline,9,4),sub=lines(c.subline,20,3);
-  const headY=760-(head.length-1)*60;
+  const head=fit(c.headline,headSteps),sub=fit(c.subline,subSteps);
+  // 줄인 제목도 가장 큰 4줄 제목과 같은 아래 끝(952)에 맞춰 무늬와 하단 문구를 피한다.
+  const headY=head.size===112?760-(head.rows.length-1)*60:952-(head.rows.length-1)*head.leading;
+  const subY=headY+head.rows.length*head.leading+20-(40-sub.size);
+  const footSize=Math.min(30,Math.floor(880/([...c.footer].length*.95||1)));
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1350" width="1080" height="1350" role="img" aria-labelledby="poster-title"><title id="poster-title">${esc(c.headline)}</title>
 <rect width="1080" height="1350" fill="${background}"/>${motifShapes(c.motif,accent,foreground)}
-<g font-family="${esc(fontStack)}" fill="${foreground}">${head.map((line,i)=>`<text x="90" y="${headY+i*124}" font-size="112" font-weight="800" letter-spacing="-3">${esc(line)}</text>`).join('')}
-${sub.map((line,i)=>`<text x="94" y="${headY+head.length*124+20+i*52}" font-size="40" font-weight="500" opacity=".82">${esc(line)}</text>`).join('')}
-<text x="94" y="1262" font-size="30" font-weight="600" opacity=".7">${esc(c.footer)}</text></g></svg>`;
+<g font-family="${esc(fontStack)}" fill="${foreground}">${head.rows.map((line,i)=>`<text x="90" y="${headY+i*head.leading}" font-size="${head.size}" font-weight="800" letter-spacing="-3">${esc(line)}</text>`).join('')}
+${sub.rows.map((line,i)=>`<text x="94" y="${subY+i*sub.leading}" font-size="${sub.size}" font-weight="500" opacity=".82">${esc(line)}</text>`).join('')}
+<text x="94" y="1262" font-size="${footSize}" font-weight="600" opacity=".7">${esc(c.footer)}</text></g></svg>`;
 }
 
 export function renderPoster(c:PosterContent){
