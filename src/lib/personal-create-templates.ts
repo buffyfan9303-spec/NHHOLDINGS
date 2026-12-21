@@ -67,6 +67,7 @@ function base(accent:string){
 --bg:#fbfaf7;--fg:#1c1f1d;--muted:#5d655f;--line:#e2e0d8;--card:#ffffff;--soft:#f1efe8;--radius:14px;--ease:cubic-bezier(.22,1,.36,1)}
 @media (prefers-color-scheme:dark){:root{--accent-text:${readable(accent,'#121513')};--bg:#121513;--fg:#eef1ee;--muted:#a7b0aa;--line:#2b312d;--card:#1a1e1b;--soft:#20251f}}
 *,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:${fontStack};font-size:1rem;line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}
 h1,h2,h3{line-height:1.3;letter-spacing:-.02em;text-wrap:balance;margin:0}
