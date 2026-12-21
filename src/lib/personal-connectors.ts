@@ -1,8 +1,10 @@
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {NextRequest, NextResponse} from 'next/server';
+import type {PoolClient} from 'pg';
 import {pool} from '@/server/postgres.cjs';
 import {personalWorkspace, uuidPattern} from '@/server/personal-workspace.cjs';
 import {editPersonalMail} from './personal-mail';
+import {sameMailTopic,senderAddress,type MailOrigin} from './personal-mail-accounts';
 import {readWorkbenchProjects,workbenchProject} from './personal-workbench';
 import {hash, MarketError, marketOrigin, seal, textValue, unseal} from './security';
 
@@ -13,15 +15,18 @@ type OAuthProvider = 'calendar'|'gmail'|'analytics'|'kakao';
 type Input = Record<string,unknown>;
 type App = {clientId:string;clientSecret:string};
 type Token = {accessToken:string;refreshToken?:string;expiresAt?:number;resource?:string;connectionId:string};
-type Settings = {app?:string;token?:string;flow?:string};
+// expiredAt은 Google이 갱신 토큰을 거절해 다시 연결해야 한다는 표시다. 토큰을 새로 저장하면 지워진다.
+type Settings = {app?:string;token?:string;flow?:string;expiredAt?:string};
 type WorkSource = {label:string;contact:string};
 type Proposal = {id:string;taskId:string;taskVersion:number;title:string;start:string;end:string;connectionId:string;expiresAt:number;
-  projectId?:string;source?:WorkSource;eventId?:string;origin?:'mail-rule'};
+  projectId?:string;source?:WorkSource;eventId?:string;origin?:'mail-rule';mail?:MailOrigin};
 type Receipt = {eventId:string;confirmedAt:string;via:'created'|'found';link?:string};
 type FailureCode = 'cancelled'|'permission'|'not-created'|'rejected'|'unreachable'|'unconfirmed'|'account-changed'|'dismissed';
 // applied는 2026-11-24 계약(등록 완료)이다. state·receipt·failure는 같은 문서에 더한 값이며 예전 문서는 applied만으로 등록 완료로 읽는다.
 type Approval = {proposal:Proposal;applied?:boolean;state?:'registered'|'uncertain'|'failed';createdAt?:string;approvedAt?:string;
-  attempts?:number;receipt?:Receipt;failure?:{at:string;code:FailureCode}};
+  attempts?:number;receipt?:Receipt;failure?:{at:string;code:FailureCode};
+  // claim은 외부 호출 중인 실행 하나만 결과를 적게 하는 선점 표시다. 도중에 멈추면 until 뒤에 ‘결과 모름’으로 남는다.
+  claim?:{id:string;until:number};nextAttemptAt?:string;autoRetry?:boolean};
 export type CalendarApprovalState = 'proposed'|'expired'|'registered'|'uncertain'|'failed';
 const doc = "workspace='live' AND kind=$1 AND id=$2 AND data->>'ownerId'=$3";
 const headers = {'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'};
@@ -52,7 +57,7 @@ async function put(owner:string,id:string,data:Input,remove:string[]=[],kind=int
 }
 
 async function setToken(owner:string,provider:Provider,token:Token,field:string,value:string) {
-  const result=await pool().query("UPDATE nh_documents SET data=jsonb_set(data,'{token}',to_jsonb($6::text)),updated=clock_timestamp() WHERE "+doc+" AND data->>$4=$5",
+  const result=await pool().query("UPDATE nh_documents SET data=jsonb_set(data - 'expiredAt','{token}',to_jsonb($6::text)),updated=clock_timestamp() WHERE "+doc+" AND data->>$4=$5",
     [integrationKind,owner+':'+provider,owner,field,value,seal(JSON.stringify(token))]);
   if(result.rowCount!==1) throw connectionChanged();
 }
@@ -91,13 +96,14 @@ const post = (payload:unknown):RequestInit => ({method:'POST',headers:{'Content-
 export async function connectorOverview(owner:string) {
   const records=await Promise.all(Object.keys(names).map(async id=>[id,await document<Settings>(owner,id)] as const));
   const [items,projects]=await Promise.all([personalWorkspace(owner).list(),readWorkbenchProjects(owner)]);
-  return {projects:projects.map(({id,name})=>({id,name})),callback:connectorCallback(),services:records.map(([id,state])=>({id,label:names[id as Provider],connected:!!state?.token,
+  return {projects:projects.map(({id,name})=>({id,name})),callback:connectorCallback(),services:records.map(([id,state])=>({id,label:names[id as Provider],connected:!!state?.token&&!state.expiredAt,expired:!!state?.token&&!!state.expiredAt,
     config:state?.app ? credential<App>(state.app).clientId : undefined})),
     tasks:items.filter(item=>item.kind==='task'&&!item.done).slice(0,100).map(({id,title})=>({id,title}))};
 }
 
 export async function calendarConnectionStatus(owner:string) {
-  return {connected:!!(await document<Settings>(owner,'calendar'))?.token};
+  const settings=await document<Settings>(owner,'calendar');
+  return {connected:!!settings?.token&&!settings.expiredAt,expired:!!settings?.token&&!!settings.expiredAt};
 }
 
 export function oauthSession(req:NextRequest) {
@@ -131,12 +137,20 @@ async function authorize(req:NextRequest,owner:string,provider:OAuthProvider,set
   return response;
 }
 
+// 다시 연결해야만 풀리는 거절. 시간 초과·429·5xx 같은 일시 오류와 구분한다.
+class ReconnectRequired extends MarketError {
+  constructor() {super('서비스 연결이 만료됐습니다. 다시 연결해 주세요.',412);}
+}
+const reconnectErrors=new Set(['invalid_grant','invalid_client','unauthorized_client']);
+
 async function tokenExchange(provider:OAuthProvider,app:App,fields:Record<string,string>,prior?:Token):Promise<Token> {
   const kakao=provider==='kakao';
   const response=await upstream(kakao?'https://kauth.kakao.com/oauth/token':'https://oauth2.googleapis.com/token',{
     method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:new URLSearchParams({client_id:app.clientId,...(app.clientSecret?{client_secret:app.clientSecret}:{}),...fields})});
-  const token=await response.json();
+  const token=await response.json().catch(()=>null);
+  if(response.status===429||response.status>=500||!token||typeof token!=='object') throw new MarketError('서비스 응답이 지연됐습니다. 잠시 후 다시 시도해 주세요.',502);
+  if(!response.ok&&reconnectErrors.has(token.error)) throw new ReconnectRequired();
   const refresh=token.refresh_token??prior?.refreshToken;
   const required=kakao?['talk_message']:googleScopes[provider];
   const granted=typeof token.scope==='string'?token.scope.split(/\s+/):[];
@@ -179,9 +193,18 @@ export function connectorRedirect(req:NextRequest,provider?:OAuthProvider) {
 async function access(owner:string,provider:Provider) {
   const settings=await document<Settings>(owner,provider);
   const token=credential<Token>(settings?.token);
+  if(settings?.expiredAt) throw new ReconnectRequired();
   if(!oauthProvider(provider)||(token.expiresAt??0)>Date.now()+30_000) return token;
-  if(!token.refreshToken) throw needConnection();
-  const fresh=await tokenExchange(provider,credential<App>(settings?.app),{grant_type:'refresh_token',refresh_token:token.refreshToken},token);
+  // 거절을 확인한 그 토큰이 아직 저장돼 있을 때만 표시한다. 그 사이 다시 연결했으면 건드리지 않는다.
+  const expire=()=>pool().query("UPDATE nh_documents SET data=jsonb_set(data,'{expiredAt}',to_jsonb($5::text)),updated=clock_timestamp() WHERE "+doc+" AND data->>'token'=$4",
+    [integrationKind,owner+':'+provider,owner,settings!.token,new Date().toISOString()]);
+  if(!token.refreshToken) {await expire();throw new ReconnectRequired();}
+  let fresh:Token;
+  try {fresh=await tokenExchange(provider,credential<App>(settings?.app),{grant_type:'refresh_token',refresh_token:token.refreshToken},token);}
+  catch(error) {
+    if(error instanceof ReconnectRequired) await expire();
+    throw error;
+  }
   await setToken(owner,provider,fresh,'token',settings!.token!);
   return fresh;
 }
@@ -199,7 +222,7 @@ async function connectToken(owner:string,provider:'notion'|'github',input:Input)
     if(!/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(resource)||/\/(?:\.|\.\.)$/.test(resource)) throw new MarketError('GitHub 저장소를 owner/repo 형식으로 입력해 주세요.');
     await providerJSON(githubRoot+resource,token);
   }
-  await put(owner,provider,{token:seal(JSON.stringify({accessToken:token,resource,connectionId:randomUUID()}))});
+  await put(owner,provider,{token:seal(JSON.stringify({accessToken:token,resource,connectionId:randomUUID()}))},['expiredAt']);
 }
 
 const gmailRoot='https://gmail.googleapis.com/gmail/v1/users/me/';
@@ -287,17 +310,25 @@ const failureText:Record<FailureCode,string>={
   dismissed:'사용자가 Google Calendar에 등록되지 않은 것을 확인해 정리했습니다. 새 일정을 제안할 수 있습니다.',
 };
 // 같은 제안으로 다시 시도할 수 있는 실패. 재시도도 같은 이벤트 ID를 먼저 조회하므로 일정이 두 번 생기지 않는다.
+// cron이 스스로 다시 시도하는 일시 오류. 권한 거부·취소·사용자 정리는 자동으로 되살리지 않는다.
+const maxAttempts=5, retryDelays=[5,15,60,240];
+const transientFailure=(state:string|undefined,code:FailureCode|undefined)=>state==='failed'?code==='unreachable'||code==='not-created':state==='uncertain'&&code==='unconfirmed';
+const nextAttempt=(attempts:number,now:number)=>attempts<maxAttempts?new Date(now+retryDelays[Math.min(attempts,retryDelays.length)-1]*60_000).toISOString():undefined;
 const retryableFailure=(code:FailureCode)=>code==='permission'||code==='not-created'||code==='unreachable'||code==='unconfirmed';
 
 function publicApproval(id:string,row:Approval,now=Date.now()) {
   const state=approvalState(row,now), plan=row.proposal;
   const code=state==='failed'||state==='uncertain'?row.failure?.code??'unconfirmed':null;
-  return {id,taskId:plan.taskId,projectId:plan.projectId??null,title:plan.title,start:plan.start,end:plan.end,state,
+  const waiting=plan.origin==='mail-rule'&&row.autoRetry!==false&&transientFailure(row.state,row.failure?.code)&&(row.attempts??1)<maxAttempts&&Date.parse(plan.start)>now;
+  // itemId는 이 등록과 짝인 누리원 일정(personal-item) ID다. 화면이 이미 등록한 일정인지 알 수 있다.
+  return {id,itemId:state==='registered'?linkedItemId(row):null,taskId:plan.taskId,projectId:plan.projectId??null,title:plan.title,start:plan.start,end:plan.end,state,
     source:plan.source??null,createdAt:row.createdAt??null,approvedAt:row.approvedAt??null,
     receipt:state==='registered'?{confirmedAt:row.receipt?.confirmedAt??null,via:row.receipt?.via??null,link:row.receipt?.link??null}:null,
     failure:code?{code,message:failureText[code],at:row.failure?.at??null,
+      ...(waiting&&row.nextAttemptAt?{autoRetryAt:row.nextAttemptAt}:{}),
       retryable:retryableFailure(code)&&plan.expiresAt>=now&&Date.parse(plan.start)>now||state==='uncertain'}:null};
 }
+const linkedItemId=(row:Approval)=>row.receipt?.eventId?stableId('linked-calendar:'+row.receipt.eventId):null;
 export type CalendarApproval = ReturnType<typeof publicApproval>;
 
 // 본인 계정의 일정 제안·승인·등록·실패 기록. 주간 리뷰는 프로젝트와 주(한국 시간)를 넘겨 그 범위만 읽는다.
@@ -313,6 +344,14 @@ export async function calendarApprovals(owner:string,filter:{projectId?:string;f
   return rows.filter(({data})=>data?.proposal&&(!filter.projectId||data.proposal.projectId===filter.projectId)&&
     (!filter.from||!filter.until||inWindow(data.proposal.start)||inWindow(data.createdAt)||inWindow(data.approvedAt)))
     .slice(0,filter.limit??50).map(({id,data})=>publicApproval(id.slice(owner.length+1),data));
+}
+
+// Google Calendar에 등록한 누리원 일정의 실제 시작·끝과 링크. 구독 달력의 길이와 ‘이미 등록됨’ 표시에 쓴다.
+export async function linkedCalendarItems(owner:string,from='') {
+  const {rows}=await pool().query<{data:Approval}>(
+    "SELECT data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->'receipt'->>'eventId' IS NOT NULL "+
+    "AND data->'proposal'->>'end'>=$3 ORDER BY updated DESC,id LIMIT 2000",[approvalKind,owner,from]);
+  return rows.map(({data})=>({itemId:linkedItemId(data)!,start:data.proposal.start,end:data.proposal.end,link:data.receipt?.link??null}));
 }
 
 // 등록 여부를 모르는 이전 승인이 남아 있으면 같은 할 일로 새 제안을 만들지 않는다. 연결(connectionId)이 바뀌어도 owner+할 일 기준으로 막는다.
@@ -374,13 +413,21 @@ const calendarLink=(value:unknown)=>{
   } catch {return undefined;}
 };
 
+// 403은 권한 거부와 사용량 제한이 함께 쓴다. 이유가 분명히 사용량 제한일 때만 일시 오류로 본다.
+async function rateLimited(response:Response) {
+  if(response.status!==403) return false;
+  const body=await response.json().catch(()=>null) as {error?:{errors?:{reason?:unknown}[]}}|null;
+  const reasons=Array.isArray(body?.error?.errors)?body.error.errors.map(item=>item?.reason):[];
+  return reasons.length>0&&reasons.every(reason=>reason==='rateLimitExceeded'||reason==='userRateLimitExceeded'||reason==='quotaExceeded');
+}
+
 // 누리원이 정한 이벤트 ID로만 조회한다. 응답을 읽지 못하면 있다고도 없다고도 하지 않는다.
 async function lookupEvent(target:string,event:string,accessToken:string):Promise<Lookup> {
   let response:Response;
   try {response=await upstream(target+'/'+event,{headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}});}
   catch {return {status:'unknown'};}
   if(response.status===404||response.status===410) return {status:'absent'};
-  if(response.status===401||response.status===403) return {status:'denied'};
+  if(response.status===401||response.status===403) return {status:await rateLimited(response)?'unknown':'denied'};
   if(!response.ok) return {status:'unknown'};
   const body=await response.json().catch(()=>null) as {id?:unknown;status?:unknown;htmlLink?:unknown}|null;
   if(!body||body.id!==event) return {status:'unknown'};
@@ -407,108 +454,190 @@ async function createEvent(target:string,event:string,accessToken:string,plan:Pr
     // 요청이 Google에 닿았는지 알 수 없다. 같은 ID로 조회한 결과만 믿는다.
     return verify();
   }
-  if(response.status===401||response.status===403) return {state:'failed',code:'permission'};
+  if(response.status===401||response.status===403) return {state:'failed',code:await rateLimited(response)?'unreachable':'permission'};
   if(response.status===409) {
     // 409는 같은 ID가 이미 쓰였다는 뜻이다. 조회에서 못 찾아도 ‘등록 안 됨’으로 단정하지 않는다.
     const found=await lookupEvent(target,event,accessToken);
     return found.status==='absent'?{state:'uncertain',code:'unconfirmed'}:settle(found,'unconfirmed');
   }
-  if(response.status>=400&&response.status<500) return {state:'failed',code:response.status===429?'unreachable':'rejected'};
+  if(response.status>=400&&response.status<500&&response.status!==408) return {state:'failed',code:response.status===429?'unreachable':'rejected'};
   if(!response.ok) return verify();
   const body=await response.json().catch(()=>null) as {id?:unknown;status?:unknown;htmlLink?:unknown}|null;
   if(body?.id===event&&body.status!=='cancelled') return {state:'registered',via:'created',link:calendarLink(body.htmlLink)};
   return verify();
 }
 
-async function approve(owner:string,token:Token,input:Input) {
-  if(!validId(input.proposalId)) throw new MarketError('일정 제안을 먼저 확인해 주세요.');
+const eventsUrl=calendarRoot+'calendars/primary/events';
+const claimMs=60_000;
+const ownClaim=doc+" AND data->'claim'->>'id'=$4";
+const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+
+// DB 작업만 하는 짧은 owner 잠금. 풀은 인스턴스당 연결이 하나라서 이 안에서 외부 호출을 하지 않는다.
+async function ownerLocked<T>(owner:string,work:(client:PoolClient)=>Promise<T>) {
   const client=await pool().connect();
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['connector-calendar:'+owner]);
-    const current=(await client.query<{data:Settings}>('SELECT data FROM nh_documents WHERE '+doc+' FOR SHARE',
-      [integrationKind,owner+':calendar',owner])).rows[0]?.data;
-    if(credential<Token>(current?.token).connectionId!==token.connectionId) throw connectionChanged();
-    const key=[approvalKind,owner+':'+input.proposalId,owner];
-    const saved=(await client.query<{data:Approval}>('SELECT data FROM nh_documents WHERE '+doc+' FOR UPDATE',key)).rows[0]?.data;
-    const plan=saved?.proposal;
-    if(!plan) throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
-    const prior=approvalState(saved);
-    // 연결이 바뀐 뒤에는 결과를 모르는 승인을 ‘조회만’ 허용한다. 새로 만들지 않는다.
-    const reconnected=plan.connectionId!==token.connectionId;
-    if(reconnected&&prior!=='uncertain'&&prior!=='registered') throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
-    const done=(row:Approval)=>({...publicApproval(input.proposalId as string,row),saved:approvalState(row)==='registered'});
-    // 이미 등록을 확인한 제안은 외부 호출 없이 같은 영수증을 돌려준다.
-    if(prior==='registered') {
-      await client.query('COMMIT');
-      return done(saved);
-    }
-    // 메일 규칙이 만든 기록은 처음 정한 결정적 이벤트 ID로 다시 조회한다.
-    const event=plan.eventId??hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
-    const target=calendarRoot+'calendars/primary/events';
-    const now=new Date().toISOString();
-    const record=async(next:Partial<Approval>)=>{
-      const row:Approval={...saved,approvedAt:saved.approvedAt??now,attempts:(saved.attempts??0)+1,...next};
-      if(next.state==='registered') delete row.failure;
-      await client.query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc,[...key,JSON.stringify({...row,ownerId:owner})]);
-      await client.query('COMMIT');
-      return done(row);
-    };
-    const fail=(state:'failed'|'uncertain',code:FailureCode)=>record({state,failure:{at:now,code}});
-    // 사용자가 직접 ‘등록 안 됨’을 확인한 경우에만 외부 호출 없이 닫는다. 결과를 모르는 승인에만 허용한다.
-    if(input.resolve==='not-created') {
-      if(prior!=='uncertain') throw new MarketError('정리할 수 있는 일정 등록 기록이 아닙니다.',409);
-      return await fail('failed','dismissed');
-    }
-    const existing=await lookupEvent(target,event,token.accessToken);
-    if(reconnected&&existing.status!=='found'&&existing.status!=='cancelled') {
-      // 지금 캘린더에 없다는 것만으로는 처음 캘린더에 없다고 볼 수 없다.
-      return await fail('uncertain',existing.status==='absent'?'account-changed':'unconfirmed');
-    }
-    let result:CreateResult;
-    if(existing.status==='found') result={state:'registered',via:'found',link:existing.link};
-    else if(existing.status==='cancelled') return await fail('failed','cancelled');
-    else if(existing.status==='denied') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','permission'));
-    else if(existing.status==='unknown') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','unreachable'));
-    else {
-      // 여기부터는 같은 ID의 일정이 Google에 없다는 것을 확인한 상태다.
-      let task:{kind:string;done:boolean;version:number;projectId?:string}|undefined;
-      try {
-        if(plan.expiresAt<Date.now()||Date.parse(plan.start)<=Date.now()) throw new MarketError('일정 제안이 만료됐습니다. 빈 시간을 다시 찾으세요.',409);
-        task=(await client.query<{data:{kind:string;done:boolean;version:number;projectId?:string}}>(
-          'SELECT data FROM nh_documents WHERE '+doc+' FOR SHARE',['personal-item',owner+':'+plan.taskId,owner])).rows[0]?.data;
-        if(!task||task.kind!=='task'||task.done||task.version!==plan.taskVersion) throw new MarketError('할 일이 변경됐습니다. 일정을 다시 제안해 주세요.',409);
-        // 같은 할 일의 다른 승인이 결과 불명이거나, 이 제안을 만든 뒤 다른 제안이 이미 등록됐으면 새로 만들지 않는다.
-        await assertNoOpenApproval(client,owner,plan.taskId,input.proposalId as string);
-        const newer=await client.query(
-          "SELECT 1 FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND id<>$3 "+
-          "AND data->'proposal'->>'taskId'=$4 AND (data->>'applied'='true' OR data->>'state'='registered') AND data->>'approvedAt'>=$5 LIMIT 1",
-          [approvalKind,owner,owner+':'+input.proposalId,plan.taskId,saved.createdAt??'']);
-        if(newer.rows.length) throw new MarketError('이 할 일은 다른 제안으로 이미 일정이 등록됐습니다. 다시 계획하려면 새로 제안해 주세요.',409);
-        if(overlaps(await busy(token.accessToken,plan.start,plan.end),Date.parse(plan.start),Date.parse(plan.end))) {
-          throw new MarketError('해당 시간이 이미 사용 중입니다. 다시 제안해 주세요.',409);
-        }
-      } catch(error) {
-        // 결과를 모르던 승인은 ‘등록 안 됨’으로 닫아 새 제안을 만들 수 있게 한다. 처음 승인이라면 아무것도 바꾸지 않고 사유만 알린다.
-        if(prior==='uncertain'&&error instanceof MarketError) return await fail('failed','not-created');
-        throw error;
-      }
-      result=await createEvent(target,event,token.accessToken,plan);
-    }
-    if(result.state!=='registered') return await fail(result.state,result.code);
-    const stamp = new Date(plan.start);
-    const localTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
-    const detail=['Google Calendar에서 승인해 등록한 일정',plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:'']
-      .filter(Boolean).join('\n');
-    const schedule={ownerId:owner,kind:'schedule',title:plan.title,detail,
-      dueOn:seoulDay(+stamp),dueTime:localTime,done:false,projectId:plan.projectId,createdAt:now,updatedAt:now,version:1};
-    await client.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
-      [owner+':'+stableId('linked-calendar:'+event),JSON.stringify(schedule)]);
-    return await record({applied:true,state:'registered',receipt:{eventId:event,confirmedAt:now,via:result.via,...(result.link?{link:result.link}:{})}});
+    const value=await work(client);
+    await client.query('COMMIT');
+    return value;
   } catch(error) {
     await client.query('ROLLBACK');
     throw error;
   } finally {client.release();}
+}
+
+// 선점한 실행만 결과를 적는다. 등록을 확인했으면 짝이 되는 누리원 일정도 같은 트랜잭션에서 한 번만 만든다.
+async function settleClaim(owner:string,id:string,claim:string,next:Approval) {
+  const {claim:_claim,...row}=next;
+  return ownerLocked(owner,async client=>{
+    const saved=await client.query('UPDATE nh_documents SET data=$5::jsonb,updated=clock_timestamp() WHERE '+ownClaim+' RETURNING id',
+      [approvalKind,owner+':'+id,owner,claim,JSON.stringify({...row,ownerId:owner})]);
+    if(saved.rows.length!==1) return false;
+    const event=row.state==='registered'?row.receipt?.eventId:undefined;
+    if(event) {
+      const plan=row.proposal,stamp=new Date(plan.start),now=row.receipt!.confirmedAt;
+      const dueTime=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
+      const detail=[plan.origin==='mail-rule'?'Gmail 규칙으로 자동 등록한 일정':'Google Calendar에서 승인해 등록한 일정',
+        plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:''].filter(Boolean).join('\n');
+      await client.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
+        [owner+':'+stableId('linked-calendar:'+event),JSON.stringify({ownerId:owner,kind:'schedule',title:plan.title,detail,
+          dueOn:seoulDay(+stamp),dueTime,done:false,projectId:plan.projectId,createdAt:now,updatedAt:now,version:1})]);
+    }
+    return true;
+  });
+}
+
+function outcome(result:CreateResult,event:string):Partial<Approval> {
+  const at=new Date().toISOString();
+  return result.state==='registered'
+    ?{applied:true,state:'registered',receipt:{eventId:event,confirmedAt:at,via:result.via,...(result.link?{link:result.link}:{})}}
+    :{state:result.state,failure:{at,code:result.code}};
+}
+
+// 시도 한 번의 결과를 기록 모양으로 만든다. 메일 규칙의 일시 오류에는 다음 자동 시도 시각을 붙인다.
+function attempted(saved:Approval,next:Partial<Approval>,now=Date.now()):Approval {
+  const attempts=(saved.attempts??0)+1;
+  const row:Approval={...saved,approvedAt:saved.approvedAt??new Date(now).toISOString(),attempts,...next};
+  delete row.nextAttemptAt;
+  if(row.state==='registered') delete row.failure;
+  const at=row.proposal.origin==='mail-rule'&&row.autoRetry!==false&&transientFailure(row.state,row.failure?.code)?nextAttempt(attempts,now):undefined;
+  return at?{...row,nextAttemptAt:at}:row;
+}
+
+async function approve(owner:string,token:Token,input:Input) {
+  if(!validId(input.proposalId)) throw new MarketError('일정 제안을 먼저 확인해 주세요.');
+  const id=input.proposalId, key=[approvalKind,owner+':'+id,owner];
+  const done=(row:Approval)=>({...publicApproval(id,row),saved:approvalState(row)==='registered'});
+  const read=async(db:Queryable)=>(await db.query('SELECT data FROM nh_documents WHERE '+doc,key)).rows[0] as {data:Approval}|undefined;
+  const sameConnection=async(db:Queryable)=>{
+    const current=(await db.query('SELECT data FROM nh_documents WHERE '+doc,[integrationKind,owner+':calendar',owner])).rows[0] as {data:Settings}|undefined;
+    if(credential<Token>(current?.data.token).connectionId!==token.connectionId) throw connectionChanged();
+  };
+  // 1) 짧은 잠금 안에서 확인하고 ‘결과 모름’으로 선점한 뒤 연결을 놓는다. 이 사용자의 다른 승인이 Google을 부르는 중이면 끝날 때까지 기다린다.
+  const claim=randomUUID(), deadline=Date.now()+45_000;
+  let begun:{saved:Approval;prior:CalendarApprovalState;reconnected:boolean}|undefined;
+  while(!begun) {
+    const step=await ownerLocked(owner,async client=>{
+      await sameConnection(client);
+      const found=(await read(client))?.data;
+      if(!found?.proposal) throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
+      const {claim:held,...saved}=found;
+      const prior=approvalState(saved);
+      // 연결이 바뀐 뒤에는 결과를 모르는 승인을 ‘조회만’ 허용한다. 새로 만들지 않는다.
+      let reconnected=saved.proposal.connectionId!==token.connectionId;
+      if(reconnected&&saved.proposal.origin==='mail-rule'&&prior==='failed') {
+        // 메일 규칙 일정은 다시 제안할 수 없다. 등록되지 않은 것이 확인된 실패만 지금 연결된 캘린더로 다시 시도한다.
+        saved.proposal={...saved.proposal,connectionId:token.connectionId};
+        reconnected=false;
+      }
+      if(reconnected&&prior!=='uncertain'&&prior!=='registered') throw new MarketError('이 계정의 일정 제안을 확인해 주세요.',404);
+      // 이미 등록을 확인한 제안은 외부 호출 없이 같은 영수증을 돌려준다.
+      if(prior==='registered') return {result:done(saved)};
+      const now=Date.now();
+      if((held?.until??0)>now) return {wait:true};
+      const other=await client.query("SELECT 1 FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 "+
+        "AND coalesce(data->'proposal'->>'origin','')<>'mail-rule' AND (data->'claim'->>'until')::bigint>$3 LIMIT 1",[approvalKind,owner,now]);
+      if(other.rows.length) return {wait:true};
+      const write=(row:Approval)=>client.query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc,[...key,JSON.stringify({...row,ownerId:owner})]);
+      // 사용자가 직접 ‘등록 안 됨’을 확인한 경우에만 외부 호출 없이 닫는다. 결과를 모르는 승인에만 허용한다.
+      if(input.resolve==='not-created') {
+        if(prior!=='uncertain') throw new MarketError('정리할 수 있는 일정 등록 기록이 아닙니다.',409);
+        const row=attempted(saved,{state:'failed',failure:{at:new Date(now).toISOString(),code:'dismissed'}});
+        await write(row);
+        return {result:done(row)};
+      }
+      await write({...saved,state:'uncertain',failure:{at:new Date(now).toISOString(),code:'unconfirmed'},claim:{id:claim,until:now+claimMs}});
+      return {begun:{saved,prior,reconnected}};
+    });
+    if(step.result) return step.result;
+    begun=step.begun;
+    if(!begun) {
+      if(Date.now()>deadline) throw new MarketError('다른 일정 등록을 처리하고 있습니다. 잠시 후 다시 시도해 주세요.',409);
+      await pause(200);
+    }
+  }
+  const {saved,prior,reconnected}=begun, plan=saved.proposal;
+  // 메일 규칙이 만든 기록은 처음 정한 결정적 이벤트 ID로 다시 조회한다.
+  const event=plan.eventId??hash(owner+':'+plan.taskId+':'+plan.start).slice(0,48);
+  const finish=async(next:Partial<Approval>)=>{
+    const row=attempted(saved,next);
+    if(await settleClaim(owner,id,claim,row)) return done(row);
+    // 선점 시간이 지나 다른 실행이 맡았다. 그 실행이 적은 상태가 정본이다.
+    const current=(await read(pool()))?.data;
+    if(!current) throw connectionChanged();
+    return done(current);
+  };
+  const fail=(state:'failed'|'uncertain',code:FailureCode)=>finish({state,failure:{at:new Date().toISOString(),code}});
+  // 같은 할 일의 다른 승인이 결과 불명이거나, 이 제안을 만든 뒤 다른 제안이 이미 등록됐으면 새로 만들지 않는다.
+  const check=async()=>{
+    if(plan.expiresAt<Date.now()||Date.parse(plan.start)<=Date.now()) throw new MarketError('일정 제안이 만료됐습니다. 빈 시간을 다시 찾으세요.',409);
+    // 메일 규칙 일정은 짝이 되는 할 일이 없다. 할 일·빈 시간 검사는 사용자가 할 일로 만든 제안에만 한다.
+    if(plan.origin==='mail-rule') return;
+    const task=(await pool().query<{data:{kind:string;done:boolean;version:number}}>('SELECT data FROM nh_documents WHERE '+doc,['personal-item',owner+':'+plan.taskId,owner])).rows[0]?.data;
+    if(!task||task.kind!=='task'||task.done||task.version!==plan.taskVersion) throw new MarketError('할 일이 변경됐습니다. 일정을 다시 제안해 주세요.',409);
+    await assertNoOpenApproval(pool(),owner,plan.taskId,id);
+    const newer=await pool().query(
+      "SELECT 1 FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND id<>$3 "+
+      "AND data->'proposal'->>'taskId'=$4 AND (data->>'applied'='true' OR data->>'state'='registered') AND data->>'approvedAt'>=$5 LIMIT 1",
+      [approvalKind,owner,owner+':'+id,plan.taskId,saved.createdAt??'']);
+    if(newer.rows.length) throw new MarketError('이 할 일은 다른 제안으로 이미 일정이 등록됐습니다. 다시 계획하려면 새로 제안해 주세요.',409);
+  };
+  // 2) 연결을 놓은 채 Google을 부른다. 3) 결과는 선점이 유효할 때만 적는다.
+  let sent=false;
+  try {
+    const existing=await lookupEvent(eventsUrl,event,token.accessToken);
+    if(reconnected&&existing.status!=='found'&&existing.status!=='cancelled') {
+      // 지금 캘린더에 없다는 것만으로는 처음 캘린더에 없다고 볼 수 없다.
+      return await fail('uncertain',existing.status==='absent'?'account-changed':'unconfirmed');
+    }
+    if(existing.status==='found') return await finish(outcome({state:'registered',via:'found',link:existing.link},event));
+    if(existing.status==='cancelled') return await fail('failed','cancelled');
+    if(existing.status==='denied') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','permission'));
+    if(existing.status==='unknown') return await (prior==='uncertain'?fail('uncertain','unconfirmed'):fail('failed','unreachable'));
+    // 여기부터는 같은 ID의 일정이 Google에 없다는 것을 확인한 상태다.
+    try {
+      await check();
+      if(plan.origin!=='mail-rule') {
+        if(overlaps(await busy(token.accessToken,plan.start,plan.end),Date.parse(plan.start),Date.parse(plan.end))) {
+          throw new MarketError('해당 시간이 이미 사용 중입니다. 다시 제안해 주세요.',409);
+        }
+        await check();
+      }
+    } catch(error) {
+      // 결과를 모르던 승인은 ‘등록 안 됨’으로 닫아 새 제안을 만들 수 있게 한다. 처음 승인이라면 아무것도 바꾸지 않고 사유만 알린다.
+      if(prior==='uncertain'&&error instanceof MarketError) return await fail('failed','not-created');
+      throw error;
+    }
+    await sameConnection(pool());
+    sent=true;
+    return await finish(outcome(await createEvent(eventsUrl,event,token.accessToken,plan),event));
+  } catch(error) {
+    // 등록 요청을 보내기 전에 멈췄으면 승인 전 상태로 되돌린다. 보낸 뒤라면 ‘결과 모름’을 그대로 둔다.
+    if(!sent) await pool().query('UPDATE nh_documents SET data=$5::jsonb,updated=clock_timestamp() WHERE '+ownClaim,
+      [...key,claim,JSON.stringify({...saved,ownerId:owner})]);
+    throw error;
+  }
 }
 
 async function readAnalytics(owner:string,token:string,input:Input) {
@@ -578,7 +707,7 @@ async function deliverKakao(owner:string,token:Token) {
 export async function changeConnector(req:NextRequest,actor:{id:string;email:string},input:Input) {
   const owner=actor.id,provider=providerOf(input.provider);
   if(input.action==='disconnect') {
-    await put(owner,provider,{},['token','flow','app']);
+    await put(owner,provider,{},['token','flow','app','expiredAt']);
     return connectorOverview(owner);
   }
   if(input.action==='configure'&&oauthProvider(provider)) {
@@ -587,7 +716,7 @@ export async function changeConnector(req:NextRequest,actor:{id:string;email:str
     if(provider==='kakao'?!/^[a-f0-9]{32}$/i.test(clientId):!/^[-\w]+\.apps\.googleusercontent\.com$/.test(clientId)) {
       throw new MarketError('제공사 웹 앱 Client ID를 확인해 주세요.');
     }
-    await put(owner,provider,{app:seal(JSON.stringify({clientId,clientSecret}))},['flow','token']);
+    await put(owner,provider,{app:seal(JSON.stringify({clientId,clientSecret}))},['flow','token','expiredAt']);
     return connectorOverview(owner);
   }
   if(input.action==='connect'&&!oauthProvider(provider)) {
@@ -659,38 +788,94 @@ export async function googleConnectorApp(owner:string) {
   return null;
 }
 
-export type MailRuleEvent = {key:string;eventId:string;title:string;start:string;end:string;source:WorkSource};
+export type MailRuleEvent = {key:string;eventId:string;title:string;start:string;end:string;source:WorkSource;mail?:MailOrigin};
 export type MailRuleResult = {state:'registered'|'failed'|'uncertain'|'exists'|'no-calendar';code?:FailureCode};
+const mailApprovalId=(key:string)=>stableId('mail-rule:'+key);
 
 // 사용자가 켠 메일 규칙이 확정한 일정 하나를 기존 승인·영수증 문서(personal-calendar-approval)로 남기고 primary 캘린더에 등록한다.
 // 같은 메일은 같은 문서 ID·같은 이벤트 ID라서 cron이 겹치거나 재시도해도 한 번만 만든다. 결과를 모르면 ‘등록 완료’로 적지 않는다.
-export async function registerMailRuleEvent(owner:string,plan:MailRuleEvent):Promise<MailRuleResult> {
+export async function registerMailRuleEvent(owner:string,plan:MailRuleEvent,at=Date.now()):Promise<MailRuleResult> {
   if(!/^[a-v0-9]{5,1024}$/.test(plan.eventId)) throw new MarketError('일정 ID를 확인하지 못했습니다.',500);
   let token:Token;
   try {token=await access(owner,'calendar');}
   catch {return {state:'no-calendar'};}
-  const id=stableId('mail-rule:'+plan.key);
-  const now=new Date().toISOString();
+  const id=mailApprovalId(plan.key), claim=randomUUID();
+  const now=new Date(at).toISOString();
   const proposal:Proposal={id,taskId:'mail-rule:'+plan.key.slice(0,40),taskVersion:0,title:plan.title.slice(0,150),start:plan.start,end:plan.end,
-    connectionId:token.connectionId,expiresAt:Date.parse(plan.start),source:plan.source,eventId:plan.eventId,origin:'mail-rule'};
-  // 먼저 ‘결과 모름’으로 선점한다. 외부 호출 도중 멈춰도 기록은 사실(확인 전)과 맞다.
+    connectionId:token.connectionId,expiresAt:Date.parse(plan.start),source:plan.source,eventId:plan.eventId,origin:'mail-rule',
+    // 뒤에 오는 변경·취소 메일을 이 일정과 이어 보기 위한 최소 정보. 본문·미리보기는 남기지 않는다.
+    ...(plan.mail?{mail:{...plan.mail,from:senderAddress(plan.mail.from)??'',subject:plan.mail.subject.slice(0,150)}}:{})};
+  const base:Approval={proposal,createdAt:now,approvedAt:now};
+  // 먼저 ‘결과 모름’으로 선점한다. 외부 호출 도중 멈춰도 기록은 사실(확인 전)과 맞고, 다음 시도 시각이 있어 cron이 이어서 확인한다.
   const claimed=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3) ON CONFLICT DO NOTHING",
-    [approvalKind,owner+':'+id,JSON.stringify({proposal,createdAt:now,approvedAt:now,attempts:1,state:'uncertain',failure:{at:now,code:'unconfirmed'},ownerId:owner})]);
+    [approvalKind,owner+':'+id,JSON.stringify({...attempted(base,{state:'uncertain',failure:{at:now,code:'unconfirmed'}},at),claim:{id:claim,until:Date.now()+claimMs},ownerId:owner})]);
   if(claimed.rowCount!==1) return {state:'exists'};
-  const result=await createEvent(calendarRoot+'calendars/primary/events',plan.eventId,token.accessToken,proposal);
-  const row:Approval={proposal,createdAt:now,approvedAt:now,attempts:1,...(result.state==='registered'
-    ?{applied:true,state:'registered',receipt:{eventId:plan.eventId,confirmedAt:new Date().toISOString(),via:result.via,...(result.link?{link:result.link}:{})}}
-    :{state:result.state,failure:{at:new Date().toISOString(),code:result.code}})};
-  await pool().query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc,
-    [approvalKind,owner+':'+id,owner,JSON.stringify({...row,ownerId:owner})]);
-  if(result.state==='registered') {
-    const stamp=new Date(plan.start);
-    const localTime=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(stamp);
-    const schedule={ownerId:owner,kind:'schedule',title:proposal.title,detail:['Gmail 규칙으로 자동 등록한 일정','출처: '+plan.source.label,
-      plan.source.contact?'연락: '+plan.source.contact:''].filter(Boolean).join('\n'),dueOn:seoulDay(+stamp),dueTime:localTime,done:false,createdAt:now,updatedAt:now,version:1};
-    await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING",
-      [owner+':'+stableId('linked-calendar:'+plan.eventId),JSON.stringify(schedule)]);
-    return {state:'registered'};
+  const row=attempted(base,outcome(await createEvent(eventsUrl,plan.eventId,token.accessToken,proposal),plan.eventId),at);
+  await settleClaim(owner,id,claim,row);
+  return row.state==='registered'?{state:'registered'}:{state:row.state!,code:row.failure?.code};
+}
+
+// 일시 오류로 못 만든 메일 규칙 일정을 같은 이벤트 ID로 다시 시도한다. 먼저 조회하므로 이미 만들어졌으면 새로 만들지 않는다.
+export async function retryMailRuleEvents(owner:string,{accounts,now=Date.now(),limit=5,until=Infinity}:{accounts:string[];now?:number;limit?:number;until?:number}) {
+  const totals={created:0,failed:0,calendar:true};
+  const stamp=new Date(now).toISOString();
+  const {rows}=await pool().query<{id:string;data:Approval}>(
+    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->'proposal'->>'origin'='mail-rule' "+
+    "AND (data->>'state'='failed' AND data->'failure'->>'code' IN ('unreachable','not-created') OR data->>'state'='uncertain' AND data->'failure'->>'code'='unconfirmed') "+
+    "AND coalesce(data->>'autoRetry','true')<>'false' AND coalesce((data->>'attempts')::int,1)<$3 AND data->'proposal'->>'start'>$4 "+
+    "AND coalesce(data->>'nextAttemptAt','')<=$4 AND coalesce((data->'claim'->>'until')::bigint,0)<=$5 "+
+    "AND (data->'proposal'->'mail' IS NULL OR data->'proposal'->'mail'->>'accountId'=ANY($6::text[])) ORDER BY coalesce(data->>'nextAttemptAt',''),id LIMIT $7",
+    [approvalKind,owner,maxAttempts,stamp,Date.now(),accounts,limit]);
+  if(!rows.length) return totals;
+  let token:Token;
+  try {token=await access(owner,'calendar');}
+  catch {return {...totals,failed:1,calendar:false};}
+  for(const {id:documentId,data} of rows) {
+    if(Date.now()>=until) break;
+    const {claim:_old,...saved}=data, id=documentId.slice(owner.length+1), event=saved.proposal.eventId;
+    // 결과를 모르는 등록은 처음 연결로만 확인할 수 있다. 등록되지 않은 것이 확인된 실패는 지금 연결로 이어간다.
+    if(!event||saved.proposal.connectionId!==token.connectionId&&saved.state==='uncertain') continue;
+    saved.proposal={...saved.proposal,connectionId:token.connectionId};
+    const claim=randomUUID();
+    const held=attempted(saved,{state:'uncertain',failure:{at:stamp,code:'unconfirmed'}},now);
+    const claimed=await pool().query('UPDATE nh_documents SET data=$4::jsonb,updated=clock_timestamp() WHERE '+doc+' AND data=$5::jsonb',
+      [approvalKind,documentId,owner,JSON.stringify({...held,claim:{id:claim,until:Date.now()+claimMs},ownerId:owner}),JSON.stringify(data)]);
+    if(claimed.rowCount!==1) continue;
+    const existing=await lookupEvent(eventsUrl,event,token.accessToken);
+    const result:CreateResult=existing.status==='found'?{state:'registered',via:'found',link:existing.link}
+      :existing.status==='absent'?await createEvent(eventsUrl,event,token.accessToken,saved.proposal)
+      :existing.status==='cancelled'?{state:'failed',code:'cancelled'}
+      :saved.state==='uncertain'?{state:'uncertain',code:'unconfirmed'}
+      :{state:'failed',code:existing.status==='denied'?'permission':'unreachable'};
+    await settleClaim(owner,id,claim,attempted(saved,outcome(result,event),now));
+    if(result.state==='registered') totals.created++;
+    else totals.failed++;
   }
-  return {state:result.state,code:result.code};
+  return totals;
+}
+
+export type RelatedMailEvent = {id:string;title:string;start:string;end:string;link:string|null;registered:boolean};
+// 이 메일이 가리키는, 아직 끝나지 않은 메일 규칙 일정. own이면 이 메일 자체로 만든 기록이 이미 있다.
+export async function relatedMailEvent(owner:string,key:string,mail:MailOrigin&{date:string},notice:boolean,label:string):Promise<{own:boolean;event?:RelatedMailEvent}> {
+  const own=mailApprovalId(key);
+  if(await document<Approval>(owner,own,approvalKind)) return {own:true};
+  const {rows}=await pool().query<{id:string;data:Approval}>(
+    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->'proposal'->>'origin'='mail-rule' "+
+    "AND data->'proposal'->>'end'>$3 AND (data->'proposal'->'mail'->>'accountId'=$4 OR data->'proposal'->'mail' IS NULL AND data->'proposal'->'source'->>'label'=$5) "+
+    "ORDER BY (data->>'state'='registered') DESC,updated DESC,id LIMIT 500",[approvalKind,owner,mail.date,mail.accountId,label]);
+  const match=rows.find(({data})=>{
+    // 등록했거나, 등록됐을 수 있거나, cron이 곧 다시 만들 일정만 본다. 권한 거부 등으로 닫힌 기록은 일정이 아니다.
+    if(data.state==='failed'&&(data.autoRetry===false||!transientFailure(data.state,data.failure?.code)||(data.attempts??1)>=maxAttempts)) return false;
+    const prior=data.proposal.mail??{from:data.proposal.source?.contact??'',subject:data.proposal.title};
+    return sameMailTopic(prior,mail,notice);
+  });
+  if(!match) return {own:false};
+  const {proposal,receipt}=match.data;
+  return {own:false,event:{id:match.id.slice(owner.length+1),title:proposal.title,start:proposal.start,end:proposal.end,link:receipt?.link??null,registered:match.data.state==='registered'}};
+}
+
+// 변경·취소 메일이 온 일정을 예전 시각으로 자동 등록하지 않는다. 사용자가 직접 다시 시도하는 것은 그대로 할 수 있다.
+export async function holdMailRuleRetry(owner:string,id:string) {
+  await pool().query("UPDATE nh_documents SET data=jsonb_set(data - 'nextAttemptAt','{autoRetry}','false'::jsonb),updated=clock_timestamp() WHERE "+doc+
+    " AND data->>'state' IN ('failed','uncertain')",[approvalKind,owner+':'+id,owner]);
 }
