@@ -149,6 +149,31 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
   await until(async()=>(await messages()).length===6);
   assert.equal((await personalWorkspace(ids[0]).list()).length,before+1);
   assert.equal((await messages()).some((message:{action?:{kind:string},prompt:string})=>message.prompt==='회의 준비 한 번 더'&&message.action?.kind==='task'),true);
+  // 같은 요청 ID를 다시 보내면 AI도 다시 부르지 않고 저장된 결과를 돌려준다. 실패한 요청은 다시 받을 수 있다.
+  const requestId='00000000-0000-4000-8000-0000000000aa';
+  const now=Date.now;Date.now=()=>now()+61_000; // past the per-minute chat limit used up above
+  const repeat=(id=ids[0],mode='task',key:unknown=requestId)=>chat(request('/api/personal/ai/chat',id,{method:'POST',body:{mode,prompt:'같은 요청',provider:'openai',requestId:key}}));
+  const tasks=async()=>(await personalWorkspace(ids[0]).list()).length,start=await tasks(),spent=calls;
+  const first=await(await repeat()).text(),second=await(await repeat()).text();
+  const doneOf=(text:string)=>JSON.parse(text.split('event: done\ndata: ')[1].split('\n')[0]).message;
+  assert.deepEqual(doneOf(second),doneOf(first));
+  assert.equal(await tasks(),start+1);assert.equal(calls,spent+1);
+  assert.equal((await repeat(ids[0],'task','bad')).status,400);
+  const mark=(data:string,age:string)=>db.query("UPDATE nh_documents SET data=$1,updated=now()-$2::interval WHERE kind='personal-ai-request' AND id=$3",[data,age,ids[0]+':'+requestId]);
+  await mark(JSON.stringify({ownerId:ids[0]}),'10 seconds');
+  assert.equal((await repeat()).status,425,'a request still being handled is not run twice');
+  assert.equal(await tasks(),start+1);
+  await mark(JSON.stringify({ownerId:ids[0]}),'3 minutes');
+  assert.match(await(await repeat()).text(),/event: done/,'a killed request can be taken over');
+  assert.equal(await tasks(),start+2);
+  const failedId='00000000-0000-4000-8000-0000000000bb',stopped=new AbortController();
+  const begun=new Promise<void>(resolve=>{asked=resolve;});
+  const cut=await chat(new NextRequest(origin+'/api/personal/ai/chat',{method:'POST',signal:stopped.signal,headers:{
+    Origin:origin,Cookie:'nh_access='+ids[0],'X-Personal-Account':ids[0],'Content-Type':'application/json'},body:JSON.stringify({mode:'task',prompt:'멈춤 테스트',provider:'openai',requestId:failedId})}));
+  await begun;stopped.abort();await cut.text().catch(()=>'');
+  await until(async()=>!(await db.query("SELECT 1 FROM nh_documents WHERE kind='personal-ai-request' AND id=$1",[ids[0]+':'+failedId])).rows.length);
+  assert.equal(await tasks(),start+2,'a stopped request stores nothing and frees its ID');
+  Date.now=now;
   // 서버 취소 설정은 채팅에만 켠다. 원클릭 만들기는 화면을 떠나도 끝까지 만들고 저장해야 한다.
   const deployment=JSON.parse(readFileSync('vercel.json','utf8'));
   assert.deepEqual(deployment.functions,{'src/app/api/personal/ai/chat/route.ts':{supportsCancellation:true}});

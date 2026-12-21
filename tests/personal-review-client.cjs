@@ -314,8 +314,8 @@ const cases={
 
   // (a) 결과를 못 본 AI 만들기 요청은 알리고, 다시 보낼 때 이미 저장된 기록이 있으면 보내지 않는다.
   async 'AI 만들기 재전송'(browser){
-    let sent=0;
-    const state={history:[],on:{'POST /api/personal/ai/chat':async(input,json)=>{sent++;await pause(400);return json({error:'x'},500);}}};
+    let sent=0;const keys=[];
+    const state={history:[],on:{'POST /api/personal/ai/chat':async(input,json)=>{sent++;keys.push(input.requestId);await pause(400);return json({error:'x'},500);}}};
     const {context,page,errors}=await open(browser,state);
     await page.locator('#personal-ai-open').click();
     const prompt=page.locator('[data-ai-compose] [name=prompt]'),send=page.locator('[data-ai-send]'),status=page.locator('[data-ai-status]');
@@ -333,6 +333,12 @@ const cases={
     // 기록에 없으면 다시 보낼 수 있고, 같은 문장을 새로 쓰면 막지 않는다.
     await prompt.fill('내일 회의 할 일 추가');await send.click();await pause(600);
     assert.equal(sent,2);assert.doesNotMatch(await status.textContent(),/이미 저장됐을 수/);
+    // 결과를 모르는 요청은 다시 보내도, 그 재전송이 거절돼도 같은 요청 ID를 쓴다. 글이 바뀌면 새 ID다.
+    await prompt.fill('견적 보내기 할 일');await send.click();await pause(100);await trip(page);
+    await until(page,()=>/이미 저장됐을 수/.test(document.querySelector('[data-ai-status]').textContent));
+    await send.click();await pause(700);await send.click();await pause(700);
+    await prompt.fill('다른 할 일');await send.click();await pause(700);
+    assert.equal(keys.length,6);assert.equal(new Set(keys.slice(2,5)).size,1);assert.equal(new Set(keys).size,4);assert(keys.every(Boolean));
     assert.deepEqual(errors,[]);
     await context.close();
   },

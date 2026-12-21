@@ -48,8 +48,26 @@ export async function savePersonalAIMessage(actor:string,record:AIMessage){
     [actor+':'+record.id,JSON.stringify({...record,ownerId:actor})]);
 }
 
+// 같은 만들기 요청을 다시 보내도 한 번만 저장한다. 처리 중이면 null, 끝났으면 저장된 결과를 돌려준다.
+// 함수가 도중에 꺼진 기록은 실행 한도(90초)가 지난 뒤 다시 맡을 수 있다.
+export async function claimPersonalAIRequest(actor:string,requestId:string):Promise<{message:AIMessage|null}|'claimed'>{
+  const id=actor+':'+requestId;
+  await pool().query("DELETE FROM nh_documents WHERE workspace='live' AND kind='personal-ai-request' AND id LIKE $1 AND updated<now()-interval '1 day'",[actor+':%']);
+  const {rowCount}=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-ai-request',$1,$2) ON CONFLICT(workspace,kind,id) DO UPDATE SET updated=now() WHERE nh_documents.data->'message' IS NULL AND nh_documents.updated<now()-interval '2 minutes'",
+    [id,JSON.stringify({ownerId:actor})]);
+  if(rowCount)return 'claimed';
+  const {rows}=await pool().query("SELECT data->'message' AS message FROM nh_documents WHERE workspace='live' AND kind='personal-ai-request' AND id=$1",[id]);
+  return {message:rows[0]?.message??null};
+}
+
+export async function settlePersonalAIRequest(actor:string,requestId:string,message:AIMessage|null){
+  const id=actor+':'+requestId;
+  if(message)await pool().query("UPDATE nh_documents SET data=$2,updated=now() WHERE workspace='live' AND kind='personal-ai-request' AND id=$1",[id,JSON.stringify({ownerId:actor,message})]);
+  else await pool().query("DELETE FROM nh_documents WHERE workspace='live' AND kind='personal-ai-request' AND id=$1",[id]);
+}
+
 export async function clearPersonalAIHistory(actor:string){
-  await pool().query("DELETE FROM nh_documents WHERE "+scope+" AND id LIKE $1 AND data->>'ownerId'=$2",[actor+':%',actor]);
+  await pool().query("DELETE FROM nh_documents WHERE workspace='live' AND kind IN('personal-ai-message','personal-ai-request') AND id LIKE $1 AND data->>'ownerId'=$2",[actor+':%',actor]);
 }
 
 export async function briefContext(actor:string){

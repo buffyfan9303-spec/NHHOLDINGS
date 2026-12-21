@@ -509,8 +509,8 @@
     view.dock.querySelector('[data-ai-action="settings"]').setAttribute('aria-expanded',String(open));
   }
 
-  // 서버는 요청마다 새 결과를 만든다(중복을 걸러 줄 요청 ID가 없다). 결과를 못 본 만들기 요청은 기록에 있으면 끝난 것으로 보고,
-  // 없으면 알린다. 같은 요청을 다시 보낼 때는 기록을 한 번 더 확인한다(send).
+  // 결과를 못 본 만들기 요청은 기록에 있으면 끝난 것으로 보고,
+  // 없으면 알린다. 같은 요청을 다시 보낼 때는 기록을 확인하고 같은 요청 ID를 써서 한 번만 저장되게 한다(send).
   const unsureText='앞서 보낸 요청의 결과를 확인하지 못했습니다. 이미 저장됐을 수 있으니 목록을 먼저 확인해 주세요. 없으면 다시 보내면 됩니다.';
   function settleSent(view){
     const {prompt,known,mode,project}=view.unsure,area=view.compose.elements.prompt;
@@ -834,15 +834,18 @@
     if(!prompt||!view.providers.some(provider=>provider.id===values.provider&&provider.configured))return;
     const mode=Object.hasOwn(modes,values.mode)?values.mode:'chat';
     const request={provider:values.provider,prompt,mode,skill:values.skill,...(view.project?{projectId:view.project.id}:{}),...(mode==='social'?{socialProvider:values.socialProvider}:{})};
+    const making=mode!=='chat'&&mode!=='brief';
+    const again=view.unsure?.prompt===prompt&&view.unsure.mode===mode&&view.unsure.project===view.project?.id;
+    if(making)request.requestId=again&&view.unsure.requestId||crypto.randomUUID();
     const check=new AbortController();
     view.stream=check;
-    view.pending={provider:values.provider,mode,prompt,response:''};
+    view.pending={provider:values.provider,mode,prompt,requestId:request.requestId,response:''};
     status(view,'답변을 받고 있습니다.');
     paintHistory(view,true);
     setControls(view);
-    let failed=false;
+    let failed=false,keep=false;
     try {
-      if(view.unsure?.prompt===prompt&&view.unsure.mode===mode&&view.unsure.project===view.project?.id){
+      if(again){
         const saved=await json(view,'chat'+(view.project?'?project='+encodeURIComponent(view.project.id):''),undefined,check.signal);
         if(!current(view)||view.stream!==check)return;
         view.messages=Array.isArray(saved.messages)?[...saved.messages].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)):view.messages;
@@ -852,11 +855,13 @@
           return;
         }
       }
-      view.unsure=mode==='chat'||mode==='brief'?null:{prompt,mode,project:view.project?.id,known:view.messages.map(message=>message.id)};
+      view.unsure=!making?null:{prompt,mode,requestId:request.requestId,project:view.project?.id,known:view.messages.map(message=>message.id)};
       const response=await fetch(apiPath+'chat',options('POST',view.owner,request,check.signal));
       if(!response.ok){
         const data=await response.json().catch(()=>null);
         failed=!!data||response.status<500;
+        // 다시 보낸 요청이 접수 전에 거절되면(처리 중 425, 잦은 요청 429 등) 처음 요청의 결과는 아직 모른다. 다음에도 같은 ID로 보낸다.
+        keep=again;
         throw Error(serverError(data));
       }
       if(!response.headers.get('Content-Type')?.startsWith('text/event-stream'))throw Error('실시간 응답 형식을 확인하지 못했습니다.');
@@ -884,7 +889,7 @@
       if(!complete)throw Error('응답이 중간에 끊겼습니다. 요청을 다시 확인해 주세요.');
     } catch(error){
       if(current(view)&&view.stream===check)status(view,view.unsure&&!failed?unsureText:check.signal.aborted?'응답 읽기를 중지했습니다.':error.message,!check.signal.aborted||!!view.unsure&&!failed);
-      if(failed)view.unsure=null;
+      if(failed&&!keep)view.unsure=null;
     } finally {
       if(current(view)&&view.stream===check){
         view.stream=null;
@@ -1113,7 +1118,7 @@
         handoffSkill:view.skillCatalog?view.handoffForm.elements.skill.value:view.wanted?.handoffSkill},
       output:output.hidden?null:view.handoff.querySelector('[data-ai-handoff-text]').value,importing:read(view.importForm),rules,
       weekly:view.weeklyDraft?{plan:view.weeklyDraft.plan,fields:view.weeklyDraft.fields}:null,
-      sent:view.stream?{prompt:view.pending?.prompt,mode:view.pending?.mode,project:view.project?.id,known:view.messages.map(message=>message.id)}:view.sent??view.unsure,
+      sent:view.stream?{prompt:view.pending?.prompt,mode:view.pending?.mode,requestId:view.pending?.requestId,project:view.project?.id,known:view.messages.map(message=>message.id)}:view.sent??view.unsure,
       focus:form&&field.name&&field.type!=='password'?{form:form===view.compose?'compose':form===view.handoffForm?'handoffForm':form===view.importForm?'importForm':'profileForm',
         name:field.name,start:field.selectionStart,end:field.selectionEnd,top:field.scrollTop}:view.focusBack});
   }
