@@ -4,7 +4,7 @@ import {pool} from '@/server/postgres.cjs';
 import {uuidPattern} from '@/server/personal-workspace.cjs';
 import {MarketError, textValue} from '@/lib/security';
 import {reviewWithJev} from '@/lib/personal-jev';
-import {generatePersonalAI, isPersonalAIProvider, listPersonalAIProviders, type PersonalAIMessage, type PersonalAIProvider} from '@/lib/personal-ai-providers';
+import {generatePersonalAI, isPersonalAIProvider, listPersonalAIProviders, PersonalAIError, type PersonalAIMessage, type PersonalAIProvider} from '@/lib/personal-ai-providers';
 import {applyHeld, holdUnasked, type HeldEdit} from '@/lib/personal-create-guard';
 import {contrast, renderCreation, type AppContent, type CreateContent, type CreateKind, type LandingContent, type MotionContent,
   type PosterContent, type ShopContent} from '@/lib/personal-create-templates';
@@ -35,6 +35,14 @@ const owned = "workspace='live' AND kind='"+kind+"' AND id=$1 AND data->>'ownerI
 const shareDays = 7;
 const staleMs = 6*60_000;
 const maxCreations = 60;
+// 한 요청의 전체 제한 시간. 서버 실행 한도(300초) 전에 결과나 실패를 반드시 저장하려고 30초를 남긴다.
+const workMs = 270_000;
+// AI 호출 하나의 최대 시간과, 새 호출을 시작할 수 있는 최소 남은 시간.
+const callMs = 110_000;
+const minCallMs = 25_000;
+// 출력 한도에는 '생각' 토큰이 들어간다. 16,000은 지금 연결할 수 있는 모델이 대부분 받는 값이고, 잘렸을 때 한 번만 32,000으로 올린다.
+const createTokens = 16_000;
+const moreTokens = 32_000;
 const hex = /^#[0-9a-f]{6}$/i;
 const tokenPattern = /^[A-Za-z0-9_-]{32}$/;
 const busy = () => new MarketError('같은 요청을 이미 만드는 중입니다. 잠시 후 목록을 확인해 주세요.', 409);
@@ -175,7 +183,7 @@ function repairMessages(first:PersonalAIMessage[],previous:string,problems:strin
 }
 
 // ---------- 고쳐 만들기: AI는 바꿀 값만 편집 목록으로 내고, 서버가 현재 내용에 병합한 뒤 전체를 다시 검증한다 ----------
-// 전체 JSON을 다시 쓰게 하면 출력 한도(4,096토큰)에서 잘리기 쉽고, 지시와 무관한 부분까지 바뀌기 쉽다.
+// 전체 JSON을 다시 쓰게 하면 출력 한도에서 잘리기 쉽고, 지시와 무관한 부분까지 바뀌기 쉽다.
 const reviseRules = `고쳐 만들기 모드: 사용자가 이미 만든 결과(<current>의 JSON)를 고치려 합니다. 전체를 다시 쓰지 말고 바꿀 값만 편집 목록으로 출력하세요.
 형식: {"edits":[{"path":"바꿀 위치","value":새 값}]} 편집 1~40개.
 - path는 현재 JSON의 키를 점으로 잇고 배열 항목은 [번호](0부터)로 씁니다. 예: "palette.accent", "products[2].price", "faq".
@@ -400,9 +408,39 @@ export async function listCreations(actor:string){
 
 // 직전 결과로 돌아가는 것은 그 결과가 자체 검사도 통과할 때만이다. 아니면 이전처럼 다음 AI로 넘어간다.
 const publishable=(k:CreateKind,content:CreateContent)=>checkHtml(k,renderCreation(k,content)).every(check=>check.ok);
+type Clock={left:()=>number};
+const startClock=():Clock=>{const end=Date.now()+workMs;return {left:()=>end-Date.now()};};
+class OutOfTime extends MarketError {constructor(){super('제한 시간(4분 30초) 안에 끝내지 못했습니다. 요청을 줄이거나 잠시 후 다시 시도해 주세요.',504);}}
+const pause=(ms:number,signal?:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+  if(signal?.aborted)return reject(signal.reason);
+  const stop=()=>{clearTimeout(timer);reject(signal!.reason);};
+  const timer=setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve();},ms);
+  signal?.addEventListener('abort',stop,{once:true});
+});
+// AI 한 번 부르기. 잘린 답은 한도를 올리고 더 짧게 쓰라고 해서 한 번만, 일시 장애(5xx)는 잠깐 뒤 한 번만 다시 부른다.
+// 키 거절(401)·사용 한도(429)는 다시 불러도 같으므로 바로 다음 제공자로 넘어간다.
+async function ask(actor:string,provider:PersonalAIProvider,messages:PersonalAIMessage[],clock:Clock,signal?:AbortSignal){
+  let sent=messages,longer=false,again=false;
+  for(;;){
+    const left=clock.left();
+    if(left<minCallMs)throw new OutOfTime();
+    try{
+      return await generatePersonalAI(actor,provider,sent,{signal,timeoutMs:Math.min(callMs,left),...(longer?{maxTokens:moreTokens,fallbackTokens:createTokens}:{maxTokens:createTokens})});
+    }catch(error){
+      if(signal?.aborted||!(error instanceof PersonalAIError))throw error;
+      if(error.reason==='truncated'&&!longer){
+        longer=true;
+        sent=[...messages.slice(0,-1),{...messages.at(-1)!,content:messages.at(-1)!.content+'\n\n앞선 답이 길이 한도에 걸려 잘렸습니다. 같은 형식을 지키되 문구를 더 짧게 써서 끝까지 출력하세요.'}];
+      }else if(error.reason==='transient'&&!again){
+        again=true;
+        await pause(1_000,signal);
+      }else throw error;
+    }
+  }
+}
 type Plan={first:PersonalAIMessage[];reviewBrief:string;current?:CreateContent;instruction?:string};
-type Made={provider:PersonalAIProvider;content:CreateContent;fixes:string[];rounds:number;review:Awaited<ReturnType<typeof reviewWithJev>>;changes:Change[];held:Held[];fallback?:boolean};
-async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProvider[],signal?:AbortSignal):Promise<Made>{
+type Made={provider:PersonalAIProvider;content:CreateContent;fixes:string[];rounds:number;review:Awaited<ReturnType<typeof reviewWithJev>>;changes:Change[];held:Held[];fallback?:'format'|'time'|'error'};
+async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProvider[],clock:Clock,signal?:AbortSignal):Promise<Made>{
   let lastError:unknown=null;
   const edits=!!plan.current;
   // 여러 AI를 함께 쓴다: 고른 제공자가 실패(한도·장애·형식 오류)하면 연결된 다음 제공자로 이어서 만든다.
@@ -410,7 +448,7 @@ async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProv
     // best: 이번 제공자에서 형식 검증을 통과한 마지막 결과. Jev 지적을 고치려던 다음 회차가 형식에서 깨지면 이 결과를 쓴다.
     let best:Made|null=null;
     try{
-      let output=await generatePersonalAI(actor,provider,plan.first,{signal});
+      let output=await ask(actor,provider,plan.first,clock,signal);
       for(let round=1;;round++){
         const parsed=parseJson(output);
         let problems:string[],result:ReturnType<typeof validateContent>|null=null,changes:Change[]=[],held:Held[]=[];
@@ -434,18 +472,19 @@ async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProv
         if(result&&!problems.length){
           // 구조가 맞으면 Jev(연결된 경우)가 과장·가짜 후기·사칭·개인정보 요구·요청 불일치를 판정한다.
           // 걸린 항목은 수정 요청에 넣고, 마지막 회차까지 남으면 공개를 막지 않고 '확인 필요'로 표시한다.
-          const review=await reviewWithJev(actor,plan.reviewBrief,result.content,signal);
+          const review=await reviewWithJev(actor,plan.reviewBrief,result.content,signal,clock.left());
           const findings=review&&'findings' in review?review.findings:[];
           best={provider,content:result.content,fixes:result.fixes,rounds:round,review,changes,held};
           if(!findings.length||round>2)return best;
           problems=findings.map(f=>f.problem);
-        }else if(round>2&&best&&publishable(k,best.content))return {...best,rounds:round,fallback:true};
+        }else if(round>2&&best&&publishable(k,best.content))return {...best,rounds:round,fallback:'format'};
         if(round>2)throw new MarketError('AI 결과가 검증을 통과하지 못했습니다: '+problems.slice(0,3).join(' '),422);
-        output=await generatePersonalAI(actor,provider,repairMessages(plan.first,output,problems,edits),{signal});
+        output=await ask(actor,provider,repairMessages(plan.first,output,problems,edits),clock,signal);
       }
     }catch(error){
       if(signal?.aborted)throw error;
-      if(best&&publishable(k,best.content))return {...best,fallback:true};
+      if(best&&publishable(k,best.content))return {...best,fallback:error instanceof OutOfTime?'time':'error'};
+      if(clock.left()<minCallMs)throw lastError instanceof MarketError&&lastError.status===422?lastError:new OutOfTime();
       // 검증 실패(422)는 다음 제공자의 연결 오류보다 사용자에게 더 쓸모 있는 이유이므로 남겨 둔다.
       if(!(lastError instanceof MarketError&&lastError.status===422))lastError=error;
     }
@@ -487,6 +526,7 @@ async function revisionBase(actor:string,parentId:unknown){
 }
 
 export async function createCreation(actor:Actor,input:Record<string,unknown>,signal?:AbortSignal){
+  const clock=startClock();
   if(typeof input.requestId!=='string'||!uuidPattern.test(input.requestId))throw new MarketError('요청 식별자를 확인해 주세요.');
   const source=input.source==='draft'||input.source==='auto'||isPersonalAIProvider(input.source)?input.source:null;
   if(!source)throw new MarketError('만드는 방법을 선택해 주세요.');
@@ -590,14 +630,15 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
       const plan:Plan=base
         ?{first:reviseMessages(k,brief,base.parent.content!,instruction),reviewBrief:brief+'\n수정 지시: '+instruction,current:base.parent.content!,instruction}
         :{first:createMessages(k,brief),reviewBrief:brief};
-      made=await generate(actor.id,k,plan,order,signal);
+      made=await generate(actor.id,k,plan,order,clock,signal);
       ({content,fixes,held}=made);used=made.provider;
     }
     const review=made?.review??null;
     const html=renderCreation(k,content);
     const checks=checkHtml(k,html);
     if(fixes.length)checks.push({id:'fixed',label:fixes.join(' '),ok:true,fixed:true});
-    if(made?.fallback)checks.push({id:'fallback',label:'AI 수정 요청 결과가 형식 검증을 통과하지 못해 직전 결과를 썼습니다.',ok:false,warn:true});
+    if(made?.fallback)checks.push({id:'fallback',label:made.fallback==='time'?'제한 시간이 다 되어 더 고치지 않고 직전 결과를 썼습니다.'
+      :made.fallback==='error'?'AI 수정 요청이 응답하지 않아 직전 결과를 썼습니다.':'AI 수정 요청 결과가 형식 검증을 통과하지 못해 직전 결과를 썼습니다.',ok:false,warn:true});
     if(review&&'skipped' in review)checks.push({id:'jev',label:review.skipped,ok:true,skipped:true});
     else if(review&&!review.findings.length)checks.push({id:'jev',label:'Jev 검수 통과(과장·가짜 후기·사칭·개인정보 요구·요청 일치)',ok:true});
     else if(review)for(const f of review.findings)checks.push({id:'jev-'+f.id,label:'Jev 확인 필요 · '+f.flag,ok:false,warn:true});
@@ -618,6 +659,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
 
 // 요청 다듬기: 저장하지 않는다. 고른 AI(자동이면 연결된 순서)로 한 번 만들고, 형식이 틀리면 한 번만 고치게 한다.
 export async function refineBrief(actor:Actor,input:Record<string,unknown>,signal?:AbortSignal){
+  const clock=startClock();
   if(!isCreateKind(input.kind))throw new MarketError('만들 종류를 선택해 주세요.');
   const brief=textValue(input.brief,'요청 내용',2000);
   if([...brief].length<4)throw new MarketError('다듬을 요청을 4자 이상 적어 주세요.');
@@ -631,17 +673,18 @@ export async function refineBrief(actor:Actor,input:Record<string,unknown>,signa
   let lastError:unknown=null;
   for(const provider of order){
     try{
-      let output=await generatePersonalAI(actor.id,provider,first,{signal});
+      let output=await ask(actor.id,provider,first,clock,signal);
       for(let round=1;;round++){
         const parsed=parseJson(output);
         const result=parsed?validateRefine(parsed):null;
         const problems=result?result.problems:['JSON 객체 하나만 출력해야 합니다.'];
         if(result&&!problems.length)return {...result.value,provider};
         if(round>1)throw new MarketError('AI가 다듬은 요청의 형식이 맞지 않습니다: '+problems.slice(0,2).join(' '),422);
-        output=await generatePersonalAI(actor.id,provider,repairMessages(first,output,problems,false),{signal});
+        output=await ask(actor.id,provider,repairMessages(first,output,problems,false),clock,signal);
       }
     }catch(error){
       if(signal?.aborted)throw error;
+      if(clock.left()<minCallMs)throw new OutOfTime();
       if(!(lastError instanceof MarketError&&lastError.status===422))lastError=error;
     }
   }

@@ -5,7 +5,7 @@ import {changeJev, jevStatus} from '@/lib/personal-jev';
 import {body, failure, limit, requireOrigin} from '@/lib/security';
 
 export const dynamic = 'force-dynamic';
-// AI 내용 생성(최대 3회 요청)과 제공자 전환까지 한 요청 안에서 끝낸다. 고쳐 만들기(parentId)도 같은 create 요청이다.
+// AI 내용 생성(최대 3회 요청)과 제공자 전환까지 한 요청 안에서 끝낸다. 안쪽 제한 시간(270초)이 먼저 끝나 결과나 실패를 저장한다. 고쳐 만들기(parentId)도 같은 create 요청이다.
 export const maxDuration = 300;
 const headers = {'Cache-Control': 'private, no-store'};
 

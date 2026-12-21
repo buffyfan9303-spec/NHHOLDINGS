@@ -94,6 +94,7 @@ test('revision edits merge only into existing paths, are re-validated and summar
   assert.deepEqual(validateRefine({brief:'제주 감귤로 만든 수제 잼을 선물용으로 파는 쇼핑몰',added:['가격대 1~4만 원'],questions:['정기배송 주기는요?']}).problems,[]);
 });
 
+const cut = {cut:true} as const;   // 출력 한도에서 잘린 응답
 test('one-click creation is idempotent, verifies and repairs AI output, falls back across providers and isolates trial links', async () => {
   const database = new PGlite();
   const g = globalThis as typeof globalThis & {nhPool?:unknown};
@@ -103,7 +104,10 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   const tick = () => { skew += 61_000; };
   Date.now = () => previous.now() + skew;
   const calls:Array<{provider:Provider;kind:string}> = [];
-  const replies:Partial<Record<Provider,Array<string|number>>> = {};
+  const replies:Partial<Record<Provider,Array<string|number|typeof cut>>> = {};
+  // 응답마다 가짜 시계를 이만큼 민다(전체 제한 시간 검사용). sent: 제공자에 보낸 출력 한도.
+  let slow = 0;
+  const sent:number[] = [];
   let stall:((signal:AbortSignal)=>void)|null = null;
   let hold:Promise<void>|null = null;
   const prompts:string[] = [];
@@ -147,7 +151,13 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
         stall(signal);
         return await new Promise<Response>((_r,reject)=>signal.aborted?reject(signal.reason):signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
       }
+      sent.push(payload.max_output_tokens??payload.max_tokens);
+      skew += slow;
       const next = replies[provider]?.shift();
+      if (typeof next === 'object') return Response.json(provider==='openai'
+        ? {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[{type:'reasoning',content:[]}]}
+        : {stop_reason:'max_tokens',content:[{type:'text',text:'{"brand":'}]});
+      if (next === 400) return Response.json({error:{message:'max_tokens: too large fixture-key-only'}},{status:400});
       if (typeof next === 'number') return Response.json({error:{message:'upstream fixture-key-only'}},{status:next});
       const text = next ?? '{}';
       if (provider==='openai') return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]});
@@ -245,6 +255,60 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     replies.openai = [500];
     const bad = await json(await create('owner','app','anthropic'),422);
     assert.match(bad.error,/검증을 통과하지 못했습니다/);
+    // 6-1. 잘린 답은 한도를 올리고 짧게 쓰라고 해서 한 번만 다시 부르고, 그래도 잘리면 다음 제공자로 넘어간다.
+    tick();
+    let from = calls.length;sent.length = 0;
+    replies.openai = [cut,JSON.stringify(draftContent('landing','세무 상담'))];
+    const longer = await json(await create('owner','landing','openai'));
+    assert.deepEqual([longer.source,calls.length-from,longer.rounds],['openai',2,1]);
+    assert.deepEqual(sent,[16000,32000]);
+    assert.match(prompts.at(-1)!,/길이 한도에 걸려/);
+    from = calls.length;sent.length = 0;
+    replies.openai = [cut,cut];replies.anthropic = [JSON.stringify(draftContent('landing','세무 상담'))];
+    const handed = await json(await create('owner','landing','openai'));
+    assert.deepEqual([handed.source,calls.length-from],['anthropic',3]);
+    assert.deepEqual(sent,[16000,32000,16000]);
+    replies.openai = [cut,cut];replies.anthropic = [cut,cut];
+    assert.match((await json(await create('owner','landing','openai'),502)).error,/길이 한도/);
+    // 6-2. 일시 장애(503)는 한 번만 다시 부르고, 키 거절(401)·한도 초과(429)는 다시 부르지 않는다.
+    from = calls.length;
+    replies.openai = [503,JSON.stringify(draftContent('app','헬스장'))];
+    assert.equal((await json(await create('owner','app','openai'))).source,'openai');
+    assert.equal(calls.length-from,2);
+    tick();
+    for (const status of [401,429]) {
+      from = calls.length;
+      replies.openai = [status];replies.anthropic = [JSON.stringify(draftContent('app','헬스장'))];
+      assert.equal((await json(await create('owner','app','openai'))).source,'anthropic');
+      assert.equal(calls.length-from,2,status+' is not retried');
+    }
+    // 6-3. 출력 한도가 작은 모델이 400으로 거절하면 작은 한도로 다시 부른다.
+    sent.length = 0;
+    replies.openai = [400,JSON.stringify(draftContent('app','헬스장'))];
+    assert.equal((await json(await create('owner','app','openai'))).source,'openai');
+    assert.deepEqual(sent,[16000,4096]);
+    // 6-4. 전체 제한 시간(270초): 호출 시간은 남은 시간으로 줄고, 모자라면 더 부르지 않고 실패를 저장한다.
+    tick();
+    const realTimeout = AbortSignal.timeout,limits:number[] = [];
+    AbortSignal.timeout = (ms:number) => { limits.push(ms); return realTimeout.call(AbortSignal,600_000); };
+    try {
+      slow = 100_000;from = calls.length;
+      replies.openai = ['{}','{}','{}'];replies.anthropic = [JSON.stringify(draftContent('app','헬스장'))];
+      const slowId = randomUUID();
+      const tooSlow = await json(await create('owner','app','openai',slowId),504);
+      assert.match(tooSlow.error,/제한 시간/);
+      assert.equal(calls.length-from,3);
+      const calledWith = limits.filter(ms=>ms!==10_000);
+      assert.deepEqual(calledWith.slice(0,2),[110_000,110_000]);
+      assert.ok(calledWith[2]<=70_000&&calledWith[2]>60_000,'third call gets only the time left: '+calledWith[2]);
+      const stored = (await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===slowId);
+      assert.deepEqual([stored.status,/제한 시간/.test(stored.error)],['failed',true],'never left running');
+      slow = 130_000;from = calls.length;
+      replies.openai = ['형식 없음','형식 없음'];replies.anthropic = [];
+      assert.match((await json(await act(request('owner',{action:'refine',kind:'shop',brief:'감귤 잼 쇼핑몰',source:'openai'})),504)).error,/제한 시간/);
+      assert.equal(calls.length-from,2,'refine stops at the same limit');
+    } finally { AbortSignal.timeout = realTimeout;slow = 0; }
+    replies.openai = [];replies.anthropic = [];
     // 7. 선택한 AI가 연결되어 있지 않으면 거절한다.
     await json(await create('owner','app','gemini'),409);
     tick();
@@ -430,6 +494,18 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal(kept.status,'ready',kept.error);
     assert.equal(kept.checks.find((c:{id:string})=>c.id==='fallback').warn,true);
     assert.equal(kept.checks.find((c:{id:string})=>c.id==='jev-exaggeration').warn,true);
+    await json(await act(request('owner',{action:'jev-remove'})));
+    tick();
+
+    // 8-3b. Jev 지적을 고칠 시간이 없으면 이미 얻은 결과로 끝내고 그 이유를 남긴다.
+    await json(await act(request('owner',{action:'jev-save',apiKey:jevKey})));
+    slow = 250_000;
+    replies.openai = [JSON.stringify(draftContent('landing','세무 상담'))];
+    jevReplies.push({...low,exaggeration:.95});
+    const inTime = await json(await create('owner','landing','openai'));
+    slow = 0;
+    assert.equal(inTime.status,'ready',inTime.error);
+    assert.match(inTime.checks.find((c:{id:string})=>c.id==='fallback').label,/제한 시간/);
     await json(await act(request('owner',{action:'jev-remove'})));
     tick();
 

@@ -68,10 +68,11 @@ export async function changeJev(actor:string,input:Record<string,unknown>){
 }
 
 // null: Jev 미연결. {skipped}: 연결은 됐지만 응답을 확인하지 못함(공개를 막지 않고 그대로 표시). {findings}: 기준 이상인 항목.
-export async function reviewWithJev(actor:string,brief:string,content:unknown,signal?:AbortSignal):Promise<null|{skipped:string}|{findings:JevFinding[]}>{
+export async function reviewWithJev(actor:string,brief:string,content:unknown,signal?:AbortSignal,timeoutMs=20_000):Promise<null|{skipped:string}|{findings:JevFinding[]}>{
   const key=stored(await settings(actor));
   if(!key)return null;
-  const timeout=AbortSignal.timeout(20_000);
+  if(timeoutMs<3_000)return {skipped:'남은 시간이 부족해 Jev 검수를 건너뛰었습니다.'};
+  const timeout=AbortSignal.timeout(Math.min(20_000,Math.floor(timeoutMs)));
   const combined=signal?AbortSignal.any([signal,timeout]):timeout;
   let response:Response;
   try{

@@ -5,7 +5,8 @@ import {MarketError, seal, textValue, unseal} from './security';
 const names = {openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini'} as const;
 export type PersonalAIProvider = keyof typeof names;
 export type PersonalAIMessage = {role: 'system' | 'user' | 'assistant'; content: string};
-type AIOptions = {signal?: AbortSignal; model?: string};
+// maxTokens: 출력 한도(생각 토큰 포함). fallbackTokens: 모델이 그 한도를 받지 않을 때 쓸 값. timeoutMs: 이 호출에 쓸 최대 시간.
+type AIOptions = {signal?: AbortSignal; model?: string; maxTokens?: number; fallbackTokens?: number; timeoutMs?: number};
 type Settings = {ownerId: string; model: string; secret: string; version: number};
 type AIConfig = {model: string; apiKey: string};
 type Json = Record<string, unknown>;
@@ -15,8 +16,17 @@ const owned = "workspace='live' AND kind='personal-ai-provider' AND id=$1 AND da
 const savedRequired = () => new MarketError('개인 AI API 키와 모델을 먼저 연결해 주세요.', 409);
 const upstreamFailure = () => new MarketError('AI 제공자의 응답을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.', 502);
 const interrupted = () => new MarketError('AI 응답이 완료되지 않았습니다. 다시 시도해 주세요.', 502);
+// 왜 실패했는지에 따라 다시 부르는 방법이 다르다: truncated는 더 크게·짧게, transient(5xx)는 잠깐 뒤 한 번.
+export class PersonalAIError extends MarketError {
+  constructor(message: string, status: number, readonly reason: 'truncated' | 'transient') { super(message, status); }
+}
+const truncated = () => new PersonalAIError('AI가 답을 쓰다가 길이 한도에 걸렸습니다. 요청을 줄이거나 다른 모델을 골라 주세요.', 502, 'truncated');
 const refused = () => new MarketError('선택한 AI 모델에서 이 요청의 답변을 생성하지 못했습니다.', 422);
-const outputLimit = 4_096;
+// 세 제공자 모두 출력 한도에 '생각' 토큰이 들어간다(2026-12-22 공식 문서: Anthropic max_tokens, OpenAI max_output_tokens, Gemini maxOutputTokens).
+// 4,096으로는 답을 쓰기 전에 끊길 수 있어 채팅은 8,192를 쓴다. 만들기 호출은 maxTokens로 더 크게 준다.
+const outputLimit = 8_192;
+const smallestLimit = 4_096;
+const requestTimeout = 65_000;
 const maxStreamEvent = 400_000;
 const maxResponseBytes = 1_000_000;
 const modelPattern = /^[a-z0-9][a-z0-9._:-]{0,119}$/i;
@@ -126,21 +136,21 @@ function checkedMessages(messages: readonly PersonalAIMessage[]) {
   };
 }
 
-function requestOptions(provider: PersonalAIProvider, {model, apiKey}: AIConfig, messages: readonly PersonalAIMessage[], stream: boolean) {
+function requestOptions(provider: PersonalAIProvider, {model, apiKey}: AIConfig, messages: readonly PersonalAIMessage[], stream: boolean, limit: number) {
   const {system, turns} = checkedMessages(messages);
   const headers: Record<string, string> = {'Content-Type': 'application/json', Accept: stream ? 'text/event-stream' : 'application/json'};
   if (provider === 'openai') {
     return {
       url: 'https://api.openai.com/v1/responses',
       headers: {...headers, Authorization: 'Bearer ' + apiKey},
-      body: {model, stream, store:false, max_output_tokens:outputLimit, ...(system && {instructions:system}), input:turns},
+      body: {model, stream, store:false, max_output_tokens:limit, ...(system && {instructions:system}), input:turns},
     };
   }
   if (provider === 'anthropic') {
     return {
       url: 'https://api.anthropic.com/v1/messages',
       headers: {...headers, 'x-api-key':apiKey, 'anthropic-version':'2023-06-01'},
-      body: {model, stream, max_tokens:outputLimit, ...(system && {system}), messages:turns},
+      body: {model, stream, max_tokens:limit, ...(system && {system}), messages:turns},
     };
   }
   return {
@@ -150,7 +160,7 @@ function requestOptions(provider: PersonalAIProvider, {model, apiKey}: AIConfig,
     body: {
       ...(system && {systemInstruction:{parts:[{text:system}]}}),
       contents: turns.map(({role, content}) => ({role:role === 'assistant' ? 'model' : 'user',parts:[{text:content}]})),
-      generationConfig:{maxOutputTokens:outputLimit},
+      generationConfig:{maxOutputTokens:limit},
     },
   };
 }
@@ -159,7 +169,15 @@ function statusError(status: number) {
   if (status === 401 || status === 403) return new MarketError('API 키 또는 모델 사용 권한을 확인해 주세요.', 422);
   if ([400,404,422].includes(status)) return new MarketError('선택한 모델 ID와 API 키의 사용 가능 여부를 확인해 주세요.', 422);
   if (status === 402 || status === 429) return new MarketError('AI 제공자의 API 사용 한도와 결제 상태를 확인해 주세요.', status);
+  if (status >= 500) return new PersonalAIError(upstreamFailure().message, 502, 'transient');
   return upstreamFailure();
+}
+
+// 오래된 모델은 출력 한도가 작아 큰 값을 400으로 거절한다. 그 이유일 때만 작은 값으로 다시 부른다(거절된 요청은 답을 만들지 않는다).
+async function limitRejected(response: Response) {
+  if (response.status !== 400) return false;
+  const reason = await boundedJson(response).then(result => JSON.stringify(result), () => '');
+  return /max_?(?:output_?|completion_?)?tokens/i.test(reason);
 }
 
 export async function verifyPersonalAIModel(actor: string, provider: PersonalAIProvider, caller: AbortSignal) {
@@ -212,13 +230,23 @@ async function request(actor: string, provider: PersonalAIProvider, messages: re
   if (input.signal?.aborted) throw new DOMException('AI 응답 요청이 취소되었습니다.', 'AbortError');
   const saved = credential(await settings(actor, provider));
   const config = {...saved, model:input.model === undefined ? saved.model : modelId(input.model)};
-  const {url, headers, body} = requestOptions(provider, config, messages, stream);
-  const timeout = AbortSignal.timeout(65_000);
+  const limit = input.maxTokens ?? outputLimit;
+  const timeout = AbortSignal.timeout(Math.max(1, Math.floor(input.timeoutMs ?? requestTimeout)));
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  const send = (tokens: number) => {
+    const {url, headers, body} = requestOptions(provider, config, messages, stream, tokens);
+    return fetch(url, {method:'POST', headers, body:JSON.stringify(body), signal, cache:'no-store', redirect:'error'});
+  };
   let response: Response;
   try {
-    response = await fetch(url, {method:'POST', headers, body:JSON.stringify(body), signal, cache:'no-store', redirect:'error'});
-  } catch {
+    response = await send(limit);
+    const smaller = input.fallbackTokens ?? smallestLimit;
+    if (limit > smaller && response.status === 400) {
+      if (await limitRejected(response)) response = await send(smaller);
+      else throw statusError(400);
+    }
+  } catch (error) {
+    if (error instanceof MarketError) throw error;
     throw abortError(signal, input.signal) ?? upstreamFailure();
   }
   if (!response.ok) {
@@ -251,18 +279,18 @@ function geminiText(choice: Json) {
 function parseOutput(provider: PersonalAIProvider, result: Json) {
   if (result.error) throw upstreamFailure();
   if (provider === 'openai') {
-    if (result.status !== 'completed') throw interrupted();
+    if (result.status !== 'completed') throw object(result.incomplete_details).reason === 'max_output_tokens' ? truncated() : interrupted();
     return array(result.output).filter(item => item.type === 'message' && item.role === 'assistant')
       .flatMap(item => array(item.content)).filter(item => item.type === 'output_text').map(item => text(item.text)).join('');
   }
   if (provider === 'anthropic') {
     if (result.stop_reason !== 'end_turn' && result.stop_reason !== 'stop_sequence') {
-      throw result.stop_reason === 'max_tokens' ? interrupted() : refused();
+      throw result.stop_reason === 'max_tokens' ? truncated() : refused();
     }
     return array(result.content).filter(item => item.type === 'text').map(item => text(item.text)).join('');
   }
   const choice = candidate(result);
-  if (choice.finishReason !== 'STOP') throw choice.finishReason === 'MAX_TOKENS' ? interrupted() : refused();
+  if (choice.finishReason !== 'STOP') throw choice.finishReason === 'MAX_TOKENS' ? truncated() : refused();
   return geminiText(choice);
 }
 
@@ -351,7 +379,9 @@ export async function* streamPersonalAI(actor: string, provider: PersonalAIProvi
       let delta = '';
       let complete = false;
       if (provider === 'openai') {
-        if (event.type === 'response.incomplete') throw interrupted();
+        if (event.type === 'response.incomplete') {
+          throw object(object(event.response).incomplete_details).reason === 'max_output_tokens' ? truncated() : interrupted();
+        }
         if (event.type === 'response.output_text.delta') delta = text(event.delta);
         complete = event.type === 'response.completed';
       } else if (provider === 'anthropic') {
@@ -360,14 +390,14 @@ export async function* streamPersonalAI(actor: string, provider: PersonalAIProvi
         if (event.type === 'content_block_start' && block.type === 'text') delta = text(block.text);
         if (event.type === 'content_block_delta' && fragment.type === 'text_delta') delta = text(fragment.text);
         if (event.type === 'message_delta' && fragment.stop_reason && !['end_turn','stop_sequence'].includes(text(fragment.stop_reason))) {
-          throw fragment.stop_reason === 'max_tokens' ? interrupted() : refused();
+          throw fragment.stop_reason === 'max_tokens' ? truncated() : refused();
         }
         complete = event.type === 'message_stop';
       } else {
         const choice = candidate(event);
         const reason = choice.finishReason;
         if (object(event.promptFeedback).blockReason) throw refused();
-        if (reason && reason !== 'STOP') throw reason === 'MAX_TOKENS' ? interrupted() : refused();
+        if (reason && reason !== 'STOP') throw reason === 'MAX_TOKENS' ? truncated() : refused();
         delta = geminiText(choice);
         complete = reason === 'STOP';
       }
