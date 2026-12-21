@@ -94,10 +94,12 @@ function eventIsCurrent(ctx,event){
  return !!post&&'sns.attention.'+issue(post,ctx.get('channel',post.account))===event.action;
 }
 
+const quietTime=(prefs,time)=>prefs.quiet&&(prefs.from<prefs.to?time>=prefs.from&&time<prefs.to:time>=prefs.from||time<prefs.to);
+
 function notificationPlan(ctx,device,events,stamp) {
  const [day,clock]=kstClock.format(stamp).split(' ');
  const prefs=device.timing||DEFAULT_TIMING;
- const quietAt=time=>prefs.quiet&&(prefs.from<prefs.to?time>=prefs.from&&time<prefs.to:time>=prefs.from||time<prefs.to);
+ const quietAt=time=>quietTime(prefs,time);
  const quiet=quietAt(clock);
  const digestAt=quietAt(prefs.morningAt)?prefs.to:prefs.morningAt;
  const digestDay=clock>=digestAt?day:kstClock.format(stamp-86400000).split(' ')[0];
@@ -127,10 +129,32 @@ function notificationPlan(ctx,device,events,stamp) {
  return {message,lastDigestDay,pending:remaining.length||pendingActivity?{attention:remaining,activity:pendingActivity}:null};
 }
 
+const operatorEmails=()=>[process.env.OPERATOR_EMAIL,process.env.SECOND_OPERATOR_EMAIL].map(email => email?.trim().toLowerCase()).filter(Boolean);
+
+// One-off operations alert (repeated cron failures). Returns false when nothing was delivered so the caller can retry later.
+async function alert(ctx,stages,send=sendNotification,stamp=Date.now()) {
+ const vapidDetails=config();
+ if(!vapidDetails)return false;
+ const operators=operatorEmails(),clock=kstClock.format(stamp).split(' ')[1];
+ let delivered=false;
+ for(const device of ctx.list('push-device')){
+  if(!device.active||!operators.includes(device.email?.toLowerCase())||quietTime(device.timing||DEFAULT_TIMING,clock))continue;
+  try{
+   const subscription=ctx.decrypt(device.subscription);
+   if(!endpoint(subscription.endpoint))continue;
+   await send(subscription,JSON.stringify({type:'ops-alert',stages}),{vapidDetails,TTL:3600,timeout:5000});
+   delivered=true;
+  }catch(error){
+   if([404,410].includes(error.statusCode))await ctx.put('push-device',device.id,{...ctx.get('push-device',device.id),active:false}).catch(()=>{});
+  }
+ }
+ return delivered;
+}
+
 async function dispatch(ctx,send=sendNotification,stamp=Date.now()) {
  const vapidDetails = config();
  if (!vapidDetails) return;
- const operators = [process.env.OPERATOR_EMAIL,process.env.SECOND_OPERATOR_EMAIL].map(email => email?.trim().toLowerCase()).filter(Boolean);
+ const operators = operatorEmails();
  const events = ctx.audits;
  const cursor = events[0]?.id ?? 0;
  for (const device of ctx.list('push-device')) {
@@ -155,4 +179,4 @@ async function dispatch(ctx,send=sendNotification,stamp=Date.now()) {
  }
 }
 
-module.exports = {config,update,dispatch,preferences,publicKey:()=>config()?.publicKey};
+module.exports = {config,update,dispatch,alert,preferences,publicKey:()=>config()?.publicKey};
