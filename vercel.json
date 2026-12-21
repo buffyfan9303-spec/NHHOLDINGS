@@ -1,1 +1,1 @@
-{"framework":"nextjs","regions":["icn1"],"crons":[{"path":"/api/cron","schedule":"*/5 * * * *"}]}
+{"framework":"nextjs","regions":["icn1"],"functions":{"src/app/api/personal/ai/chat/route.ts":{"supportsCancellation":true}},"crons":[{"path":"/api/cron","schedule":"*/5 * * * *"}]}
