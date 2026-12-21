@@ -94,6 +94,7 @@ test('revision edits merge only into existing paths, are re-validated and summar
   assert.deepEqual(validateRefine({brief:'제주 감귤로 만든 수제 잼을 선물용으로 파는 쇼핑몰',added:['가격대 1~4만 원'],questions:['정기배송 주기는요?']}).problems,[]);
 });
 
+const cut = {cut:true} as const;   // 출력 한도에서 잘린 응답
 test('one-click creation is idempotent, verifies and repairs AI output, falls back across providers and isolates trial links', async () => {
   const database = new PGlite();
   const g = globalThis as typeof globalThis & {nhPool?:unknown};
@@ -103,7 +104,10 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   const tick = () => { skew += 61_000; };
   Date.now = () => previous.now() + skew;
   const calls:Array<{provider:Provider;kind:string}> = [];
-  const replies:Partial<Record<Provider,Array<string|number>>> = {};
+  const replies:Partial<Record<Provider,Array<string|number|typeof cut>>> = {};
+  // 응답마다 가짜 시계를 이만큼 민다(전체 제한 시간 검사용). sent: 제공자에 보낸 출력 한도.
+  let slow = 0;
+  const sent:number[] = [];
   let stall:((signal:AbortSignal)=>void)|null = null;
   let hold:Promise<void>|null = null;
   const prompts:string[] = [];
@@ -114,7 +118,9 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   try {
     await database.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE nh_web;');
     await database.exec(await readFile('db/dashboard.sql','utf8'));
-    g.nhPool = {query:(sql:string,params:unknown[])=>database.query(sql,params)};
+    // big: 결과 HTML 전체가 실려 온 조회(필요 없는 큰 자료를 읽는지 본다).
+    const big:string[] = [];
+    g.nhPool = {query:async(sql:string,params:unknown[])=>{const out=await database.query(sql,params);if(JSON.stringify(out.rows).includes('<!DOCTYPE html>'))big.push(sql);return out;}};
     Object.assign(process.env,env);
     await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.friend.id,JSON.stringify({scope:'personal',status:'approved',email:users.friend.email})]);
     await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.viewer.id,JSON.stringify({scope:'business',status:'approved',email:users.viewer.email})]);
@@ -147,7 +153,13 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
         stall(signal);
         return await new Promise<Response>((_r,reject)=>signal.aborted?reject(signal.reason):signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
       }
+      sent.push(payload.max_output_tokens??payload.max_tokens);
+      skew += slow;
       const next = replies[provider]?.shift();
+      if (typeof next === 'object') return Response.json(provider==='openai'
+        ? {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[{type:'reasoning',content:[]}]}
+        : {stop_reason:'max_tokens',content:[{type:'text',text:'{"brand":'}]});
+      if (next === 400) return Response.json({error:{message:'max_tokens: too large fixture-key-only'}},{status:400});
       if (typeof next === 'number') return Response.json({error:{message:'upstream fixture-key-only'}},{status:next});
       const text = next ?? '{}';
       if (provider==='openai') return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]});
@@ -245,6 +257,60 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     replies.openai = [500];
     const bad = await json(await create('owner','app','anthropic'),422);
     assert.match(bad.error,/검증을 통과하지 못했습니다/);
+    // 6-1. 잘린 답은 한도를 올리고 짧게 쓰라고 해서 한 번만 다시 부르고, 그래도 잘리면 다음 제공자로 넘어간다.
+    tick();
+    let from = calls.length;sent.length = 0;
+    replies.openai = [cut,JSON.stringify(draftContent('landing','세무 상담'))];
+    const longer = await json(await create('owner','landing','openai'));
+    assert.deepEqual([longer.source,calls.length-from,longer.rounds],['openai',2,1]);
+    assert.deepEqual(sent,[16000,32000]);
+    assert.match(prompts.at(-1)!,/길이 한도에 걸려/);
+    from = calls.length;sent.length = 0;
+    replies.openai = [cut,cut];replies.anthropic = [JSON.stringify(draftContent('landing','세무 상담'))];
+    const handed = await json(await create('owner','landing','openai'));
+    assert.deepEqual([handed.source,calls.length-from],['anthropic',3]);
+    assert.deepEqual(sent,[16000,32000,16000]);
+    replies.openai = [cut,cut];replies.anthropic = [cut,cut];
+    assert.match((await json(await create('owner','landing','openai'),502)).error,/길이 한도/);
+    // 6-2. 일시 장애(503)는 한 번만 다시 부르고, 키 거절(401)·한도 초과(429)는 다시 부르지 않는다.
+    from = calls.length;
+    replies.openai = [503,JSON.stringify(draftContent('app','헬스장'))];
+    assert.equal((await json(await create('owner','app','openai'))).source,'openai');
+    assert.equal(calls.length-from,2);
+    tick();
+    for (const status of [401,429]) {
+      from = calls.length;
+      replies.openai = [status];replies.anthropic = [JSON.stringify(draftContent('app','헬스장'))];
+      assert.equal((await json(await create('owner','app','openai'))).source,'anthropic');
+      assert.equal(calls.length-from,2,status+' is not retried');
+    }
+    // 6-3. 출력 한도가 작은 모델이 400으로 거절하면 작은 한도로 다시 부른다.
+    sent.length = 0;
+    replies.openai = [400,JSON.stringify(draftContent('app','헬스장'))];
+    assert.equal((await json(await create('owner','app','openai'))).source,'openai');
+    assert.deepEqual(sent,[16000,4096]);
+    // 6-4. 전체 제한 시간(270초): 호출 시간은 남은 시간으로 줄고, 모자라면 더 부르지 않고 실패를 저장한다.
+    tick();
+    const realTimeout = AbortSignal.timeout,limits:number[] = [];
+    AbortSignal.timeout = (ms:number) => { limits.push(ms); return realTimeout.call(AbortSignal,600_000); };
+    try {
+      slow = 100_000;from = calls.length;
+      replies.openai = ['{}','{}','{}'];replies.anthropic = [JSON.stringify(draftContent('app','헬스장'))];
+      const slowId = randomUUID();
+      const tooSlow = await json(await create('owner','app','openai',slowId),504);
+      assert.match(tooSlow.error,/제한 시간/);
+      assert.equal(calls.length-from,3);
+      const calledWith = limits.filter(ms=>ms!==10_000);
+      assert.deepEqual(calledWith.slice(0,2),[110_000,110_000]);
+      assert.ok(calledWith[2]<=70_000&&calledWith[2]>60_000,'third call gets only the time left: '+calledWith[2]);
+      const stored = (await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===slowId);
+      assert.deepEqual([stored.status,/제한 시간/.test(stored.error)],['failed',true],'never left running');
+      slow = 130_000;from = calls.length;
+      replies.openai = ['형식 없음','형식 없음'];replies.anthropic = [];
+      assert.match((await json(await act(request('owner',{action:'refine',kind:'shop',brief:'감귤 잼 쇼핑몰',source:'openai'})),504)).error,/제한 시간/);
+      assert.equal(calls.length-from,2,'refine stops at the same limit');
+    } finally { AbortSignal.timeout = realTimeout;slow = 0; }
+    replies.openai = [];replies.anthropic = [];
     // 7. 선택한 AI가 연결되어 있지 않으면 거절한다.
     await json(await create('owner','app','gemini'),409);
     tick();
@@ -355,6 +421,48 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.match(undoneHtml,/#2f6f5e/i);
     await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+undone.id]);
     tick();
+    // 지시에 없는 가격·배송 변경은 적용하지 않고 보류한다. 고른 것만, 또는 모두 AI 없이 적용한다.
+    const ownerRow = async (id:string) => (await database.query<{data:{held:unknown[]}}>("SELECT data FROM nh_documents WHERE id=$1",[users.owner.id+':'+id])).rows[0].data;
+    replies.openai = [JSON.stringify({edits:[{path:'palette.accent',value:'#2f7d4f'},{path:'products[0].price',value:99000},{path:'shippingFee',value:0},{path:'returnNote',value:'교환과 반품이 안 됩니다.'}]})];
+    const guarded = await json(await revise('owner',shopId,'색을 초록으로'));
+    assert.deepEqual(guarded.changes,['강조색: #2f6f5e → #2f7d4f']);
+    assert.deepEqual(guarded.held.map((h:{path:string})=>h.path).sort(),['products[0].price','returnNote','shippingFee']);
+    assert.ok(guarded.held.some((h:{label:string})=>h.label==='상품 1 가격: 12,000 → 99,000'));
+    assert.ok(guarded.held.every((h:object)=>Object.keys(h).sort().join()==='label,path'));
+    const guardedHtml = await (await open(guarded.link)).text();
+    assert.match(guardedHtml,/12,000원/);
+    assert.doesNotMatch(guardedHtml,/99,000원|반품이 안 됩니다/);
+    const heldCalls = calls.length;
+    const apply = (account:Account, parentId:string, chosen:unknown, requestId:string = randomUUID(), extra:object = {}) =>
+      act(request(account,{action:'create',requestId,parentId,apply:chosen,source:'draft',...extra}));
+    await json(await apply('owner',guarded.id,['shippingNote']),400);
+    await json(await apply('owner',guarded.id,[]),400);
+    await json(await apply('friend',guarded.id,['shippingFee']),404);
+    tick();
+    await json(await apply('owner',guarded.id,['shippingFee'],randomUUID(),{revert:['palette.accent']}),400);
+    const applyId = randomUUID();
+    const one = await json(await apply('owner',guarded.id,['products[0].price'],applyId));
+    assert.deepEqual(one.changes,['상품 1 가격: 12,000 → 99,000']);
+    assert.deepEqual(one.held.map((h:{path:string})=>h.path).sort(),['returnNote','shippingFee'],'the rest stays applicable');
+    assert.match(one.instruction,/^보류한 변경 적용: 상품 1 가격/);
+    assert.equal((await json(await apply('owner',guarded.id,['products[0].price'],applyId))).link,one.link,'same request makes one version');
+    await json(await apply('owner',guarded.id,['shippingFee'],applyId),409);
+    // 적용한 판에서도 바뀐 점 되돌리기가 맞게 동작하고, 남은 보류 목록이 이어진다.
+    tick();
+    const undoApplied = await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:one.id,revert:['products[0].price'],source:'draft'})));
+    assert.deepEqual(undoApplied.changes,['상품 1 가격: 99,000 → 12,000']);
+    assert.equal(undoApplied.held.length,2);
+    const every = await json(await apply('owner',one.id,one.held.map((h:{path:string})=>h.path)));
+    assert.deepEqual(every.held,[]);
+    assert.match(await (await open(every.link)).text(),/반품이 안 됩니다/);
+    assert.equal(calls.length,heldCalls,'applying held changes never calls AI');
+    assert.equal((await ownerRow(guarded.id)).held.length,3,'source version is untouched');
+    // 지시에 없는 변경만 왔으면 실패로 끝내지 않고 보류 목록을 보여 준다.
+    replies.openai = [JSON.stringify({edits:[{path:'shippingFee',value:0}]})];
+    const onlyHeld = await json(await revise('owner',shopId,'더 고급스럽게'));
+    assert.deepEqual([onlyHeld.status,onlyHeld.changes,onlyHeld.held.length],['ready',[],1]);
+    for (const made of [guarded,one,undoApplied,every,onlyHeld]) await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+made.id]);
+    tick();
     // 같은 요청 ID를 다른 지시에 다시 쓰면 거절하고, 같은 지시면 같은 결과를 돌려준다.
     await json(await revise('owner',shopId,'다른 지시입니다','openai',revisedId),409);
     assert.equal((await json(await revise('owner',shopId,'첫 상품 가격을 9천 원으로, 색은 초록 계열로','openai',revisedId))).link,revised.link);
@@ -388,6 +496,18 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal(kept.status,'ready',kept.error);
     assert.equal(kept.checks.find((c:{id:string})=>c.id==='fallback').warn,true);
     assert.equal(kept.checks.find((c:{id:string})=>c.id==='jev-exaggeration').warn,true);
+    await json(await act(request('owner',{action:'jev-remove'})));
+    tick();
+
+    // 8-3b. Jev 지적을 고칠 시간이 없으면 이미 얻은 결과로 끝내고 그 이유를 남긴다.
+    await json(await act(request('owner',{action:'jev-save',apiKey:jevKey})));
+    slow = 250_000;
+    replies.openai = [JSON.stringify(draftContent('landing','세무 상담'))];
+    jevReplies.push({...low,exaggeration:.95});
+    const inTime = await json(await create('owner','landing','openai'));
+    slow = 0;
+    assert.equal(inTime.status,'ready',inTime.error);
+    assert.match(inTime.checks.find((c:{id:string})=>c.id==='fallback').label,/제한 시간/);
     await json(await act(request('owner',{action:'jev-remove'})));
     tick();
 
@@ -445,6 +565,23 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal(friendSame.status,'ready');
     assert.notEqual(friendSame.link,made.app.link);
     assert.equal((await json(await list(request('owner')))).creations.filter((c:{id:string})=>c.id===made.app.id).length,1);
+    // 10-1. 승인이 취소된 사용자의 시범 링크는 닫히고, 다시 승인되면 만료 전까지 열린다. 운영자 링크는 그대로다.
+    const accessTo = (patch:object) => database.query("UPDATE nh_documents SET data=data||$2::jsonb WHERE kind='access' AND id=$1",[users.friend.id,JSON.stringify(patch)]);
+    assert.equal((await open(friendSame.link)).status,200);
+    for (const patch of [{status:'revoked'},{status:'denied'},{status:'approved',scope:'business'}]) {
+      await accessTo(patch);
+      assert.equal((await open(friendSame.link)).status,404,JSON.stringify(patch));
+      assert.equal((await open(made.app.link)).status,200,'operator links stay open');
+    }
+    await accessTo({status:'approved',scope:'personal'});
+    assert.equal((await open(friendSame.link)).status,200,'re-approval reopens the link');
+    // 10-2. 목록은 결과 HTML을 읽지 않고, 시범 링크는 HTML 말고 다른 내용을 함께 읽지 않는다.
+    big.length = 0;
+    await json(await list(request('owner')));
+    assert.deepEqual(big,[],'list never loads result html');
+    await open(friendSame.link);
+    assert.equal(big.length,1);
+    assert.doesNotMatch(big[0],/SELECT data FROM|SELECT \w+\.data FROM/);
     const removed = await json(await act(request('owner',{action:'remove',id:made.app.id,version:made.app.version})));
     assert.deepEqual(removed,{removed:true});
     assert.equal((await open(made.app.link)).status,404);

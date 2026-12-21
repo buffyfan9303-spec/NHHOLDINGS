@@ -70,7 +70,14 @@ async function scenario(browser:Browser, name:string, width:number, scheme:'ligh
         if (await chips.count()>1) {
           await chips.nth(1).click();
           assert.equal(await chips.nth(1).getAttribute('aria-pressed'),'true');
+          // 속성이 아니라 실제로 보이는 카드 수를 센다(display:flex가 hidden을 이기던 결함).
+          const wanted = await chips.nth(1).getAttribute('data-filter');
+          const cards = await page.locator('.card').evaluateAll(nodes=>nodes.map(n=>({category:(n as HTMLElement).dataset.category,shown:(n as HTMLElement).getClientRects().length>0})));
+          assert.ok(cards.some(c=>c.category!==wanted),'filter must have something to hide');
+          assert.deepEqual(cards.map(c=>c.shown),cards.map(c=>c.category===wanted),`${name} ${width} shop filter visible cards`);
+          if (shots && !reduced) await page.screenshot({path:`${shots}/create-shop-filter-${name.toLowerCase()}-${width}-${scheme}.png`,fullPage:true});
           await chips.nth(0).click();
+          assert.equal(await page.locator('.card:visible').count(),cards.length);
         }
         await page.locator('[data-nuri=cart-open]').click();
         assert.equal(await page.locator('dialog[data-nuri=cart]').evaluate(d=>(d as HTMLDialogElement).open),true);

@@ -13,6 +13,24 @@
   let root, owner = null, controller = null, state = null, busy = false, requestId = null, last = null;
   // 고쳐 만들기 입력은 목록을 다시 그려도 남도록 따로 둔다(같은 지시로 다시 누르면 같은 요청 ID).
   let revise = null, undoBrief = null;
+  // 다른 탭에 다녀오면 화면을 비운다. 적던 내용은 계정 ID와 함께 메모리에만 두고, 같은 계정이 다시 확인됐을 때만 되살린다.
+  // 다른 계정이 열면 버린다. 브라우저 저장소에는 쓰지 않고, Jev 키는 보관하지 않는다.
+  let kept = null;
+  function keep() {
+    const form = root?.querySelector('[data-create-form]');
+    if (!owner || !form) return;
+    kept = {owner, kind:form.elements.kind.value, brief:form.elements.brief.value, source:form.elements.source.value, requestId, revise};
+  }
+  function restore(saved) {
+    const form = root.querySelector('[data-create-form]');
+    form.elements.kind.value = saved.kind;
+    form.elements.brief.value = saved.brief;
+    form.elements.brief.placeholder = kinds[saved.kind][2];
+    requestId = saved.requestId; revise = saved.revise;
+    // 만드는 방법은 목록을 불러온 뒤 paint()가 고른다. 그사이 연결이 끊긴 AI면 기본값으로 돌아간다.
+    const source = form.elements.source;
+    if (saved.source) { source.append(Object.assign(el('option', '불러오는 중'), {value:saved.source})); source.value = saved.source; }
+  }
   // 펼친 판 묶음(원본 ID)과 경과 시간 타이머. 목록을 다시 그려도 펼친 상태는 유지한다.
   const openFamilies = new Set();
   let ticker = null;
@@ -140,7 +158,7 @@
           li.append(el('span', text));
           // 하나씩 되돌리기: AI 없이 이 값만 이전 판으로 돌린 새 판을 만든다. 원본·이 판은 그대로 남는다.
           if (item.revertible?.[i] && item.changePaths?.[i]) {
-            const undo = button('되돌리기', () => void submitRevert(item, item.changePaths[i], text));
+            const undo = button('되돌리기', () => void submitEdit(item, 'revert', [item.changePaths[i]], text));
             undo.classList.add('create-revert');
             undo.dataset.createRevert = item.changePaths[i];
             undo.setAttribute('aria-label', '‘' + text + '’ 되돌린 새 판 만들기');
@@ -154,6 +172,7 @@
         box.append(el('p', '바뀐 점', 'create-label'), changes);
         node.append(box);
       }
+      if (item.held?.length) node.append(heldSection(item));
       if (featured && item.checks?.length) {
         const checks = el('ul', null, 'create-checks');
         checks.setAttribute('aria-label', '자체 검사');
@@ -188,6 +207,32 @@
     return node;
   }
 
+  // 보류한 변경: AI가 냈지만 지시에 없어 적용하지 않은 가격·배송·날짜 같은 값. 고른 것만 적용한 새 판을 만든다(AI 재호출 없음).
+  function heldSection(item) {
+    const list = el('ul', null, 'create-changes');
+    list.setAttribute('aria-label', '보류한 변경');
+    item.held.forEach(({path, label}, i) => {
+      const li = el('li', null, 'has-revert');
+      li.style.setProperty('--i', String(i));
+      const apply = button('적용', () => void submitEdit(item, 'apply', [path], label));
+      apply.classList.add('create-revert');
+      apply.dataset.createApply = path;
+      apply.setAttribute('aria-label', '‘' + label + '’ 적용한 새 판 만들기');
+      li.append(el('span', label), apply);
+      list.append(li);
+    });
+    const box = el('div', null, 'create-section create-held');
+    box.append(el('p', '보류한 변경', 'create-label'), el('p', '지시에 없던 변경이라 적용하지 않았습니다. 필요한 것만 적용하세요.', 'create-meta'), list);
+    if (item.held.length > 1) {
+      const all = button('모두 적용', () => void submitEdit(item, 'apply', item.held.map(h => h.path), '보류한 변경 ' + item.held.length + '개'));
+      all.dataset.createApplyAll = '';
+      const actions = el('div', null, 'create-actions');
+      actions.append(all);
+      box.append(actions);
+    }
+    return box;
+  }
+
   // 고쳐 만들기 양식: 원본은 그대로 두고, 지시를 반영한 새 판과 새 시범 링크를 만든다.
   function reviseForm(item) {
     const form = el('form', null, 'create-revise');
@@ -208,6 +253,12 @@
     return form;
   }
 
+  function revisedMessage(result) {
+    if (!result.held?.length) return '새 판을 만들었습니다. 바뀐 점을 확인하고 시범 링크를 열어 보세요.';
+    return result.changes?.length ? '새 판을 만들었습니다. 지시에 없던 변경 ' + result.held.length + '개는 보류했습니다. 필요한 것만 적용하세요.'
+      : '지시에 맞게 바뀐 값이 없습니다. 지시에 없던 변경 ' + result.held.length + '개를 보류했습니다. 필요한 것만 적용하거나 지시를 더 구체적으로 적어 주세요.';
+  }
+
   async function submitRevise(item, area) {
     if (busy || !owner) return;
     const instruction = area.value.trim();
@@ -224,7 +275,7 @@
       if (signal.aborted || owner !== account) return;
       if (revise === draft) revise = null;
       last = result;
-      await load(result.status === 'ready' ? '새 판을 만들었습니다. 바뀐 점을 확인하고 시범 링크를 열어 보세요.' : (result.error || '고치지 못했습니다.'), result.status === 'ready' ? 'done' : 'error');
+      await load(result.status === 'ready' ? revisedMessage(result) : (result.error || '고치지 못했습니다.'), result.status === 'ready' ? 'done' : 'error');
       (root.querySelector('[data-create-result] [data-create-link]') ?? root.querySelector('[data-create-result] h3'))?.focus();
     } catch (error) {
       if (signal.aborted || owner !== account) return;
@@ -237,19 +288,21 @@
 
   // 같은 판·같은 값을 다시 누르면 같은 요청 ID로 이어 가도록 기억한다(중복 판 방지).
   const revertIds = new Map();
-  async function submitRevert(item, path, label) {
+  // mode: 'revert'(바로 앞 판 값으로) 또는 'apply'(보류한 변경 적용). 둘 다 AI 없이 새 판을 만든다.
+  async function submitEdit(item, mode, paths, label) {
     if (busy || !owner) return;
-    const key = item.id + '\n' + path;
+    const applying = mode === 'apply';
+    const key = [item.id, mode, ...paths].join('\n');
     if (!revertIds.has(key)) revertIds.set(key, uuid());
     const account = owner, signal = controller.signal;
     setBusy(true);
-    status('‘' + label + '’을(를) 이전 값으로 되돌린 새 판을 만드는 중입니다. AI를 쓰지 않습니다.', 'pending');
+    status('‘' + label + '’을(를) ' + (applying ? '적용한' : '이전 값으로 되돌린') + ' 새 판을 만드는 중입니다. AI를 쓰지 않습니다.', 'pending');
     try {
-      const result = await call({action:'create', requestId:revertIds.get(key), parentId:item.id, revert:[path], source:'draft'}, signal);
+      const result = await call({action:'create', requestId:revertIds.get(key), parentId:item.id, [mode]:paths, source:'draft'}, signal);
       if (signal.aborted || owner !== account) return;
       revertIds.delete(key);
       last = result;
-      await load(result.status === 'ready' ? '되돌린 새 판을 만들었습니다. 이전 판과 링크는 그대로 남아 있습니다.' : (result.error || '되돌리지 못했습니다.'), result.status === 'ready' ? 'done' : 'error');
+      await load(result.status === 'ready' ? (applying ? '적용한' : '되돌린') + ' 새 판을 만들었습니다. 이전 판과 링크는 그대로 남아 있습니다.' : (result.error || (applying ? '적용하지 못했습니다.' : '되돌리지 못했습니다.')), result.status === 'ready' ? 'done' : 'error');
       (root.querySelector('[data-create-result] [data-create-link]') ?? root.querySelector('[data-create-result] h3'))?.focus();
     } catch (error) {
       if (signal.aborted || owner !== account) return;
@@ -453,7 +506,7 @@
   function setBusy(on) {
     busy = on;
     root.querySelector('[data-create-form]').setAttribute('aria-busy', String(on));
-    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea), .create-revert').forEach(control => { control.disabled = on; });
+    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea), .create-revert, [data-create-apply-all]').forEach(control => { control.disabled = on; });
     root.querySelector('.create-revise')?.setAttribute('aria-busy', String(on));
   }
 
@@ -568,11 +621,15 @@
     return [head, lead, layout];
   }
 
+  // 로그아웃 뒤 뒤로 가기처럼 브라우저가 보관했던 화면을 되살릴 때는 적던 내용을 버린다.
+  window.addEventListener('pageshow', event => { if (event.persisted) kept = null; });
+
   window.NuriPersonalCreate = {
     async mount() {
       root ??= document.getElementById('personal-create-root');
       if (!root || !window.NuriPersonalAccount) return;
       if (owner === window.NuriPersonalAccount && state) { void load(); return; }
+      const saved = kept; kept = null;
       controller?.abort();
       clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear();
       controller = new AbortController();
@@ -580,9 +637,11 @@
       root.replaceChildren(...template());
       // 불러오기 전 자리 표시는 빈 값으로 둔다. 'draft'로 두면 AI가 연결된 사용자도 첫 화면에서 기본 초안이 선택된 채 남는다.
       root.querySelector('[name=source]').append(Object.assign(el('option', '불러오는 중'), {value:''}));
+      if (saved?.owner === owner) restore(saved);
       await load();
     },
     suspend() {
+      keep();
       controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root?.replaceChildren();
     },
