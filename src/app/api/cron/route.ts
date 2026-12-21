@@ -2,7 +2,8 @@ import {NextRequest} from 'next/server';
 import {controller} from '@/server/dashboard.cjs';
 import {probeWebsite} from '@/server/operator-desk.cjs';
 import {collect} from '@/lib/dashboard';
-import {equal} from '@/lib/security';
+import {alertStreaks, type Streaks} from '@/lib/cron-health';
+import {equal, purgeLimits, safeError} from '@/lib/security';
 import {getDB} from '@/lib/db';
 import {runMaintenance} from '@/lib/commerce';
 import {runPersonalMail} from '@/lib/personal-mail';
@@ -13,6 +14,37 @@ import {runPersonalSocial} from '@/lib/personal-social';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 180;
 
+type State = {runningSince?: string | null; streaks?: Streaks};
+// Logs carry the stage, error kind and a redacted message only: never secrets, tokens or mail content.
+const log = (stage: string, error: unknown) => console.error('[cron]', JSON.stringify({stage, ...safeError(error)}));
+
+async function saveState(payload: object) {
+  await (await getDB()).query(
+    "INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','system','cron',$1) ON CONFLICT(workspace,kind,id) DO UPDATE SET data=nh_documents.data||excluded.data,updated=now() WHERE nh_documents.data->>'startedAt' IS NULL OR nh_documents.data->>'startedAt' <= excluded.data->>'startedAt'",
+    [JSON.stringify(payload)],
+  );
+}
+
+// Records the start so that a run killed by the platform is visible to the next one.
+async function begin(startedAt: string): Promise<Streaks | null> {
+  try {
+    const previous = (await (await getDB()).query<{data: State}>("SELECT data FROM nh_documents WHERE workspace='live' AND kind='system' AND id='cron'")).rows[0]?.data ?? {};
+    const streaks: Streaks = {...previous.streaks};
+    const killed = typeof previous.runningSince === 'string' && Date.parse(startedAt) - Date.parse(previous.runningSince) > maxDuration * 1000;
+    if (killed) {
+      streaks.execution = {...streaks.execution, count: (streaks.execution?.count ?? 0) + 1};
+      log('execution', new Error('previous run did not finish'));
+      await alertStreaks(streaks).catch(error => log('alert', error));
+    }
+    await saveState({startedAt, runningSince: startedAt, streaks,
+      ...(killed ? {ok: false, error: '이전 예약 실행이 끝나기 전에 끊겼습니다.', interruptedAt: previous.runningSince} : {})});
+    return streaks;
+  } catch (error) {
+    log('state', error);
+    return null;
+  }
+}
+
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
   if (!secret || !equal(req.headers.get('authorization') ?? '', 'Bearer ' + secret)) {
@@ -20,10 +52,12 @@ export async function GET(req: NextRequest) {
   }
 
   const startedAt = new Date().toISOString();
+  const streaks = await begin(startedAt);
   try {
     const publishJob = controller({collect}).then(app => app.tick());
     const followupJob = publishJob.catch(() => undefined).then(async () => (await controller({collect})).followup());
-    const [sources, publishing, maintenance, followup, personalMail, personalSocial, recurringTasks, mailRules] = await Promise.allSettled([
+    const names = ['sources', 'publishing', 'maintenance', 'followup', 'personalMail', 'personalSocial', 'recurringTasks', 'mailRules'] as const;
+    const results = await Promise.allSettled([
       controller({collect,probe:probeWebsite}).then(app => app.refresh()),
       publishJob,
       getDB().then(runMaintenance),
@@ -33,36 +67,42 @@ export async function GET(req: NextRequest) {
       runPersonalRecurringTasks(),
       runPersonalMailRules(),
     ]);
-    const stages = {
-      sources: sources.status === 'fulfilled',
-      publishing: publishing.status === 'fulfilled',
-      maintenance: maintenance.status === 'fulfilled',
-      followup: followup.status === 'fulfilled',
-      personalMail: personalMail.status === 'fulfilled',
-      personalSocial: personalSocial.status === 'fulfilled',
-      recurringTasks: recurringTasks.status === 'fulfilled' && recurringTasks.value.failed===0,
-      mailRules: mailRules.status === 'fulfilled',
-    };
+    await purgeLimits().catch(error => log('limit-cleanup', error));
+    // A rejected stage is a failure; a finished stage that reports failed items is only partial.
+    const stages: Record<string, boolean> = {}, values: Record<string, unknown> = {};
+    const failures: Record<string, ReturnType<typeof safeError>> = {}, partial: Record<string, number> = {};
+    results.forEach((result, index) => {
+      const name = names[index];
+      stages[name] = result.status === 'fulfilled';
+      if (result.status === 'rejected') {
+        values[name] = null;
+        failures[name] = safeError(result.reason);
+        log(name, result.reason);
+        if (streaks) streaks[name] = {...streaks[name], count: (streaks[name]?.count ?? 0) + 1};
+        return;
+      }
+      values[name] = result.value ?? null;
+      const failed = Number((result.value as {failed?: unknown} | null | undefined)?.failed) || 0;
+      if (failed > 0) {
+        partial[name] = failed;
+        console.warn('[cron]', JSON.stringify({stage: name, failed}));
+      }
+      if (streaks) delete streaks[name];
+    });
+    if (streaks) {
+      delete streaks.execution;
+      await alertStreaks(streaks).catch(error => log('alert', error));
+    }
+    const {publishing, maintenance, followup, personalMail, personalSocial, recurringTasks, mailRules} = values;
     const ok = Object.values(stages).every(Boolean);
     const finishedAt = new Date().toISOString();
     const error = ok ? null : '예약 실행의 일부 단계가 실패했습니다.';
-    const payload = {
-      startedAt, finishedAt, ...(ok ? {lastSuccessAt: finishedAt} : {}), ok, error, stages,
-      publishing: publishing.status === 'fulfilled' ? publishing.value ?? null : null,
-      maintenance: maintenance.status === 'fulfilled' ? maintenance.value : null,
-      followup: followup.status === 'fulfilled' ? followup.value : null,
-      personalMail: personalMail.status === 'fulfilled' ? personalMail.value : null,
-      personalSocial: personalSocial.status === 'fulfilled' ? personalSocial.value : null,
-      recurringTasks: recurringTasks.status === 'fulfilled' ? recurringTasks.value : null,
-      mailRules: mailRules.status === 'fulfilled' ? mailRules.value : null,
-    };
-    await (await getDB()).query(
-      "INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','system','cron',$1) ON CONFLICT(workspace,kind,id) DO UPDATE SET data=nh_documents.data||excluded.data,updated=now() WHERE nh_documents.data->>'startedAt' IS NULL OR nh_documents.data->>'startedAt' <= excluded.data->>'startedAt'",
-      [JSON.stringify(payload)],
-    );
-    return Response.json({ok, error, stages, publishing: payload.publishing, maintenance: payload.maintenance, followup: payload.followup,
-      personalMail:payload.personalMail,personalSocial:payload.personalSocial,recurringTasks:payload.recurringTasks,mailRules:payload.mailRules}, {status: ok ? 200 : 500});
-  } catch {
+    const summary = {publishing, maintenance, followup, personalMail, personalSocial, recurringTasks, mailRules};
+    await saveState({startedAt, finishedAt, ...(ok ? {lastSuccessAt: finishedAt} : {}), ok, error, stages,
+      failures, partial, runningSince: null, ...(streaks ? {streaks} : {}), ...summary});
+    return Response.json({ok, error, stages, failures, partial, ...summary}, {status: ok ? 200 : 500});
+  } catch (error) {
+    log('execution', error);
     return Response.json({error: '예약 실행 상태를 확인해주세요.'}, {status: 500});
   }
 }

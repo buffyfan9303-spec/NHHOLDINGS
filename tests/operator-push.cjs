@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const vm=require('node:vm');
 const {createECDH,randomBytes}=require('node:crypto');
 const {generateVAPIDKeys}=require('web-push');
-const {config,update,dispatch,preferences}=require('../src/server/operator-push.cjs');
+const {config,update,dispatch,preferences,alert}=require('../src/server/operator-push.cjs');
 
 async function main(){
  const owner='owner@example.test';
@@ -133,6 +133,14 @@ async function main(){
  assert(!JSON.stringify(notices.at(-1)).includes('mailRules'));
  await event('notificationclick',{notification:{tag:notices.at(-1).tag,close(){}}});
  assert.equal(destinations.at(-1),'https://nuri.example.test/dashboard#overview');
+ // Operations alerts reach active operator devices only, wait out quiet hours and report delivery.
+ const alerts=[],capture=async(_,payload)=>{alerts.push(JSON.parse(payload));};
+ await update(ctx,{enabled:true,timing:{...timing,quiet:true},subscription:{endpoint:address,keys}},owner);
+ assert.equal(await alert(ctx,['personalMail'],capture,time('20T03:00:00')),true);
+ assert.deepEqual(alerts,[{type:'ops-alert',stages:['personalMail']}]);
+ assert.equal(await alert(ctx,['personalMail'],capture,time('19T14:00:00')),false,'quiet hours');
+ assert.equal(await alert(ctx,['personalMail'],async()=>{throw Object.assign(Error('gone'),{statusCode:410});},time('20T03:00:00')),false);
+ assert.equal(ctx.list('push-device')[0].active,false);
  console.log('Approval activity push passed: private payload, device ownership, deduplication, expiry, and approval navigation.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

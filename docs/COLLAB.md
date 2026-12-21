@@ -1,5 +1,7 @@
 # 누리원 · Codex / Claude 협업 기준
 
+- 누리원 운영·보안 결함 수정 · 2026-12-22 KST · Claude Sonnet(claude/one-fix-1222-ops, 기준 4c494a6)이 cron 실패 기록·알림, 오류 로그, 공유 접속 제한, health DB 확인, 글꼴 캐시, CI·테스트 묶음, .env.example·SQL 재실행·운영 절차 문서를 수정. 상세와 남은 항목은 docs/ops/TASKS.json fix-1222(O1~O9). push·배포·운영 확인 없음.
+
 - 누리원 내 업무 탐색 정리 · 2026-11-24 KST · Codex 담당. 데스크톱 상위 메뉴 7개 및 모바일 공통 분류, 세부 경로·뒤로가기·권한별 링크 유지. Chrome·WebKit의 목표 화면 크기 5개에서 검증.
 
 - 누리원 서비스 연결 작업 · 2026-11-24 KST · Codex 담당. Gmail→할 일→Calendar 승인→주간 리뷰, 개인별 Kakao·Notion·GitHub 연결, 고정 하단 메뉴를 검증했다. 격리 PostgreSQL 계정 분리·중복 방지와 PC·모바일 5개 화면 환경, typecheck·test·build를 확인했다. 실서비스 OAuth와 실제 외부 발송은 각 연결 설정 후 검증한다.

@@ -12,6 +12,7 @@ DO $$DECLARE t text;BEGIN
  FOR t IN SELECT tablename FROM pg_tables WHERE schemaname='public' AND (tablename LIKE 'mkt_%' OR tablename LIKE 'nh_%') LOOP
   EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC,anon,authenticated',t);
   EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON public.%I TO nh_web',t);
+  EXECUTE format('DROP POLICY IF EXISTS nh_server_only ON public.%I',t);
   EXECUTE format('CREATE POLICY nh_server_only ON public.%I FOR ALL TO nh_web USING(true) WITH CHECK(true)',t);
  END LOOP;
 END$$;

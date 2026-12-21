@@ -1,6 +1,6 @@
 import type {NextRequest} from 'next/server';
 import {authRequest} from '@/lib/auth';
-import {body, failure, hash, limit, MarketError, marketOrigin, requireOrigin, textValue} from '@/lib/security';
+import {body, clientSource, failure, hash, sharedLimit, MarketError, marketOrigin, requireOrigin, textValue} from '@/lib/security';
 
 export const dynamic = 'force-dynamic';
 const headers = {'Cache-Control': 'no-store'};
@@ -12,9 +12,8 @@ export async function POST(req: NextRequest) {
     const email = textValue(input.email, '이메일', 254).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new MarketError('이메일을 확인해주세요.');
 
-    const source = req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    limit('auth-resend-source:' + hash(source), 5);
-    limit('auth-resend-address:' + hash(email), 1);
+    await sharedLimit('auth-resend-source:' + clientSource(req), 5);
+    await sharedLimit('auth-resend-address:' + hash(email), 1);
 
     try {
       const redirect = encodeURIComponent(marketOrigin() + '/login');

@@ -2,7 +2,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {NextRequest,NextResponse} from 'next/server';
 import {authRequest,confirmedIdentity} from '@/lib/auth';
 import {pool} from '@/server/postgres.cjs';
-import {body,requireOrigin,failure,MarketError,textValue,marketOrigin,hash,seal,unseal,limit} from '@/lib/security';
+import {body,requireOrigin,failure,MarketError,textValue,marketOrigin,hash,seal,unseal,sharedLimit,clientSource} from '@/lib/security';
 
 export const dynamic='force-dynamic';
 const flowCookieName='nh_password_recovery_flow',sessionCookieName='nh_password_recovery_session';
@@ -17,7 +17,7 @@ async function activeSession(session:RecoverySession){const row=(await pool().qu
 export async function POST(req:NextRequest){try{
  requireOrigin(req);const input=await body(req);
  if(input.action==='request'){
-  const email=textValue(input.email,'이메일',254).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MarketError('이메일을 확인해주세요.');const source=req.headers.get('x-real-ip')??req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()??'unknown';limit('auth-recovery:'+hash(source),10);
+  const email=textValue(input.email,'이메일',254).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MarketError('이메일을 확인해주세요.');await sharedLimit('auth-recovery:'+clientSource(req),10);
   const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url'),expires=Date.now()+3600_000,flow:RecoveryFlow={purpose:'password-recovery-request',verifier,emailHash:hash(email),expires,nonce:randomBytes(32).toString('base64url')};
   let response:Response;try{response=await authRequest('recover?redirect_to='+encodeURIComponent(marketOrigin()+'/api/auth/callback'),{email,code_challenge:challenge,code_challenge_method:'s256'});}catch{throw new MarketError('복구 메일 발송 요청에 실패했습니다. Supabase 이메일 provider와 SMTP 설정을 확인해주세요.',503);}
   if(!response.ok)throw new MarketError(response.status===429?'복구 메일 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.':'복구 메일 발송 요청에 실패했습니다. Supabase 이메일 provider와 SMTP 설정을 확인해주세요.',response.status===429?429:503);
