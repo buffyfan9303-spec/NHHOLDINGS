@@ -23,7 +23,7 @@
   function today(){return now.format(new Date());}
   function connectionURL(){return location.origin+'/api/one/mcp';}
   function status(message){const el=root.querySelector('[data-workbench-status]');if(el)el.textContent=message;}
-  function action(label,key,id=''){return '<button type="button" class="btn" data-action="'+key+'" data-id="'+esc(id)+'">'+label+'</button>';}
+  function action(label,key,id='',tone=''){return '<button type="button" class="btn'+(tone?' '+tone:'')+'" data-action="'+key+'" data-id="'+esc(id)+'">'+label+'</button>';}
   const selectProject=(selected=projectId)=>'<option value="">선택 안 함</option>'+data.projects.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selected?' selected':'')+'>'+esc(p.name)+'</option>').join('');
   // 프로젝트 기억의 최근 갱신·프리셋·자료 출처. 모두 사용자가 직접 쓰고 고치는 글이며 화면에는 이스케이프해서만 넣는다.
   const memoryDay=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -75,7 +75,7 @@
     const next=project?'<section class="workbench-narrow"><div class="workbench-heading"><h2>이 프로젝트 이어서 하기</h2>'+
       '<div class="workbench-actions">'+action('콘텐츠 묶음 만들기','open-pack',project.id)+action('프로젝트 AI 대화','project-chat',project.id)+action('프로젝트 승인함'+(waiting?' ('+waiting+')':''),'project-queue',project.id)+action('주간 리뷰 열기','project-weekly',project.id)+action('프로젝트 기록','project-records',project.id)+action('할 일 추가','project-task',project.id)+'</div>'+'</div>'+
       (related.length?'<ul class="workbench-list">'+related.slice(0,6).map(row=>'<li>'+action(esc(row.title),'go-review',row.id)+
-      '<small>'+decisionLabel(row)+'</small></li>').join('')+'</ul>'+packProgress(related):'<p class="workbench-muted">이 프로젝트에 연결된 제안이 없습니다.</p>')+
+      '<small>'+decisionLabel(row)+'</small></li>').join('')+'</ul>'+(related.length>6?'<p class="workbench-muted">'+(related.length-6)+'건 더 있음 · ‘프로젝트 승인함’에서 볼 수 있습니다.</p>':'')+packProgress(related):'<p class="workbench-muted">이 프로젝트에 연결된 제안이 없습니다.</p>')+
       contentForm(project.id)+'</section>':'';
 
     return firstRun+next+'<div class="workbench-body'+(starter?' workbench-body-single':'')+'">'+
@@ -159,7 +159,7 @@
         (stale?'<p>초안 제안 이후 프로젝트 기억이 바뀌었습니다. 최신 기준과 대조해 주세요.</p>':'')+
         (decision.moves?'<ul class="workbench-list">'+decision.moves.map(move=>'<li><time>'+esc(move.day+' '+move.time)+'</time><strong>'+esc(move.title)+'</strong></li>').join('')+'</ul>':'')+
         (cardList?'<ol class="workbench-list">'+cardList+'</ol>':'')+
-        '<div class="workbench-actions">'+(decision.status==='pending'?action(decision.category==='schedule'?'승인하고 일정에 반영':cardList?'승인하고 이미지 만들기':'초안 승인','approve',decision.id)+action('반려','decline',decision.id):'')+
+        '<div class="workbench-actions">'+(decision.status==='pending'?action(decision.category==='schedule'?'승인하고 일정에 반영':cardList?'승인하고 이미지 만들기':'초안 승인','approve',decision.id,'primary')+action('반려','decline',decision.id,'cw-danger'):'')+
         (decision.status==='applied'&&!cardList?action('되돌리기','undo',decision.id)+(!['schedule','cards'].includes(decision.category)?action('초안 복사','copy-draft',decision.id)+(link?action(link,'open-draft',decision.id):'')+(decision.category==='drive'?'<a href="#files">비공개 저장소</a>':''):''):'')+
         (decision.status==='applied'&&cardList&&link?action(link,'open-draft',decision.id):'')+
         (nextWaiting?action('다음 검토할 초안','go-review',nextWaiting.id):'')+(project?action('프로젝트로 돌아가기','back-project',project.id):'')+'</div></section>';
@@ -614,6 +614,50 @@
   }
   const renderers={projects,schedule,approvals,activity,connect,preferences,weekly};
 
+  // 탭을 떠나는 순간의 입력(업무 원칙·선호·초안·주간 계획 붙여넣기 등). personal.js의 보관함이 소유자 ID와 함께 메모리에만 두고,
+  // 같은 계정으로 다시 확인된 뒤 떠날 때와 같은 화면(pane·프로젝트·주)을 그렸을 때만 되살린다. pending은 아직 못 되살린 입력이다.
+  let pending=null;
+  const draftPlace=()=>[pane,projectId,detailId,selectedTemplate,pane==='weekly'?weeklyProject+'/'+weeklyStart:''].join('|');
+  const draftVersion=form=>({project:data.projects.find(row=>row.id===projectId)?.version,
+    revise:data.decisions.find(row=>row.id===detailId)?.revision??1,profile:profileData?.version})[form];
+  function keepDrafts(){
+    const drafts=window.NuriPersonalDrafts;
+    if(!drafts||!owner)return;
+    drafts.drop('workbench');
+    if(pending)drafts.keep(owner,'workbench',pending);
+    if(!data)return;
+    const fields=drafts.capture(root);
+    const panel=pane==='weekly'?root.querySelector('[data-weekly-plan]'):null;
+    const typed=panel&&(panel.open||panel.querySelector('textarea').value);
+    if(!fields.values.length&&!fields.focus&&!fields.open.length&&!typed)return;
+    // 정리해 둔 계획 미리보기는 항목별 수정·선택까지 그대로 두려고 떼어 낸 영역 자체를 메모리에 둔다.
+    drafts.keep(owner,'workbench',{place:draftPlace(),template:selectedTemplate,fields,panel:typed?panel:null,sending:root.hasAttribute('aria-busy'),
+      versions:Object.fromEntries(['project','revise','profile'].map(form=>[form,Number(root.querySelector('[data-form="'+form+'"]')?.dataset.draftVersion)||draftVersion(form)]))});
+  }
+  function restoreDrafts(){
+    const drafts=window.NuriPersonalDrafts;
+    if(!pending||!drafts||owner!==window.NuriPersonalAccount)return;
+    const {place,fields,panel,versions,sending}=pending;
+    if(place!==draftPlace())return;
+    if(pane==='weekly'&&(!weeklyData||weeklyData.error)||pane==='preferences'&&(!profileData||profileData.error))return;
+    pending=null;drafts.drop('workbench');
+    if(panel){
+      panel.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
+      if(sending)planStatus(panel.querySelector('[data-weekly-plan-status]'),'등록 결과를 확인하지 못했습니다. 같은 내용 그대로 다시 승인·등록하면 이미 등록된 같은 항목은 건너뜁니다.','error');
+      root.querySelector('[data-weekly-plan]')?.replaceWith(panel);
+    }
+    drafts.apply(root,fields);
+    // 떠나 있는 동안 다른 곳에서 바뀐 원본을 모르는 채 덮어쓰지 않도록, 쓰기 시작한 버전으로 저장을 보낸다.
+    for(const [name,version] of Object.entries(versions)){
+      const form=root.querySelector('[data-form="'+name+'"]');
+      if(!form||version===undefined||version===draftVersion(name)||!fields.values.some(({key})=>key.startsWith('data-form='+name+'|')))continue;
+      form.dataset.draftVersion=version;
+      status('쓰는 동안 다른 곳에서 내용이 바뀌었습니다. 쓰던 글은 그대로 두었습니다. 필요하면 복사한 뒤 새로고침해 주세요.');
+    }
+    if(sending&&!panel)status('저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.');
+    drafts.settle();
+  }
+
   function render(message=''){
     if(data&&pane==='weekly')setupWeekly();
     if(data)window.NuriPersonalWorkspace?.syncProjects?.(data.projects);
@@ -630,6 +674,7 @@
       root.querySelector(':scope>[data-workbench-status]').replaceWith(head.content.querySelector('[data-workbench-status]'));
     }
     body.innerHTML=data?renderers[pane]():'<p class="workbench-muted">업무 작업대를 불러오는 중입니다.</p>';
+    if(data)restoreDrafts();
   }
   // pane 전환·재mount 때만 본문 컨테이너를 부드럽게 들인다. 데이터 재검증 렌더에서는 호출하지 않으며 비공개 데이터 스냅샷(view transition)을 쓰지 않는다.
   function arrivePane(){
@@ -715,6 +760,8 @@
     projectId=previous?.projectId??null;detailId=previous?.detailId??null;
     projectFilter=previous?.projectFilter??'';showHistory=previous?.showHistory??false;
     resume=null;
+    pending=window.NuriPersonalDrafts?.peek(owner,'workbench');
+    selectedTemplate=pending?.template??null;
     controller=new AbortController();
     const signal=controller.signal;
     render();
@@ -770,6 +817,8 @@
     homeRead?.abort();
     const read=new AbortController();
     homeRead=read;
+    // 휴대폰에서는 응답이 올 때까지 이 자리를 비워 두어 아래 일정이 밀리지 않게 한다(personal.css).
+    if(home.hidden)home.dataset.loading='';
     try{
       const response=await fetch('/api/personal/workbench?view=resume',{signal:read.signal,cache:'no-store',headers:{'X-Personal-Account':account}});
       if(!response.ok)return;
@@ -782,6 +831,7 @@
         (reviews?'<a class="personal-link" href="?workbench=activity#workbench">게시·발송 확인 '+reviews+'건</a>':'')+
         (firstRun?'<a class="personal-link" href="#workbench">첫 프로젝트 시작</a>':'');
     }catch{}
+    finally{if(homeRead===read)delete home.dataset.loading;}
   }
   async function mutate(input,message){
     if(running||!data||!controller)return;
@@ -790,7 +840,7 @@
     root.setAttribute('aria-busy','true');
     root.querySelectorAll('button').forEach(button=>{button.disabled=true;});
     try {
-      const result=input.action==='profile'?{profile:await profileRequest({instructions:input.instructions,version:profileData.version})}:await api(input);
+      const result=input.action==='profile'?{profile:await profileRequest({instructions:input.instructions,version:input.version??profileData.version})}:await api(input);
       if(result.profile)profileData=result.profile;
       if(input.action==='content-pack')packDrafts.map.delete(input.projectId);
       if(result.decisions&&!result.projects){
@@ -1016,11 +1066,13 @@
       const problem=memoryPayload(payload);
       if(problem){status(problem);return;}
     }
+    const kept=form.dataset.draftVersion?Number(form.dataset.draftVersion):undefined;
     if(action==='project'&&projectId){
-      payload.id=projectId;payload.version=data.projects.find(row=>row.id===projectId)?.version;
+      payload.id=projectId;payload.version=kept??draftVersion('project');
     }
+    if(action==='profile')payload.version=kept??profileData.version;
     if(action==='plan')payload.projectOnly=form.elements.projectOnly.checked;
-    if(action==='revise'){payload.id=detailId;payload.revision=data.decisions.find(row=>row.id===detailId)?.revision??1;}
+    if(action==='revise'){payload.id=detailId;payload.revision=kept??draftVersion('revise');}
     if(action==='content-pack'&&payload.card){
       try{payload.card=JSON.parse(payload.card);if(!payload.card||typeof payload.card!=='object'||Array.isArray(payload.card))throw Error();}catch{status('카드뉴스 JSON 형식을 확인해 주세요.');return;}
     }
@@ -1034,8 +1086,9 @@
     return true;
   }
   window.NuriWorkbench={mount,loadHome,focusPlanImport,suspend(){
+    keepDrafts();pending=null;
     homeRead?.abort();homeRead=null;
-    if(home){home.hidden=true;home.replaceChildren();}
+    if(home){home.hidden=true;delete home.dataset.loading;home.replaceChildren();}
     activityData=null;profileData=null;projectFilter='';
     if(owner)resume={owner,pane,channelFilter,projectId,detailId,projectFilter,showHistory,weeklyProject,weeklyStart};
     weeklyRead++;weeklyData=null;weeklyProject='';weeklyStart='';

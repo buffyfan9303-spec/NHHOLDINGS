@@ -5,7 +5,7 @@
   const editor = el('editor'), form = el('form'), share = el('share');
   const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
   const checked = new Intl.DateTimeFormat('ko-KR', {timeZone:'Asia/Seoul',dateStyle:'medium',timeStyle:'short'});
-  let session, state, editing, createId, guideSelected, busy = false;
+  let session, state, editing, createId, shareVersion, guideSelected, busy = false;
   const saveButtons = [form.querySelector('button[type="submit"]'), el('remove-confirm'), share.querySelector('button[type="submit"]')];
 
   function element(tag, content, className) {
@@ -118,6 +118,7 @@
       state = await api(current);
       status.textContent = '';
       render();
+      restore(current.account);
     } catch (error) {
       if (session !== current || error.name === 'AbortError') return;
       status.textContent = error.message + ' ';
@@ -127,7 +128,44 @@
     }
   }
 
+  // 탭을 떠나는 순간의 편집창·공유 메모 입력. 같은 계정으로 확인된 뒤에만 restore가 되살린다.
+  function keep() {
+    const drafts = window.NuriPersonalDrafts;
+    if (!drafts || !session || !state) return;
+    drafts.drop('sites');
+    if (!editor.open && share.hidden) return;
+    drafts.keep(session.account, 'sites', {
+      editor:editor.open ? {editing, createId, saving:busy, removing:!el('delete-prompt').hidden, fields:drafts.capture(form),
+        values:Object.fromEntries(['name','url','registrar','host','renewOn'].map(name => [name, form.elements[name].value]))} : null,
+      share:share.hidden ? null : {version:shareVersion, note:share.elements.note.value, fields:drafts.capture(share)},
+    });
+  }
+
+  function restore(account) {
+    const drafts = window.NuriPersonalDrafts, kept = drafts?.peek(account, 'sites');
+    if (!kept) return;
+    drafts.drop('sites');
+    if (kept.share && state.canShare) {
+      openShare(kept.share.note, kept.share.version);
+      drafts.apply(share, kept.share.fields);
+    }
+    const draft = kept.editor;
+    if (draft && !draft.editing && state.sites.some(site => site.id === draft.createId)) {
+      // 떠나는 순간 진행 중이던 등록이 서버에는 끝나 있던 경우: 같은 사이트를 두 번 만들지 않는다.
+      status.textContent = '웹사이트를 저장했습니다.';
+    } else if (draft) {
+      showEditor(draft.editing);
+      createId = draft.createId;
+      drafts.apply(form, draft.fields);
+      for (const [name, value] of Object.entries(draft.values)) form.elements[name].value = value;
+      if (draft.removing) el('delete-prompt').hidden = false;
+      if (draft.saving) el('editor-status').textContent = '저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.';
+    }
+    drafts.settle();
+  }
+
   function suspend() {
+    keep();
     session?.abort.abort();
     session = null;
     state = null;
@@ -192,6 +230,7 @@
       if (error.status === 409) {
         const refresh = button('다시 불러오기', () => {
           suspend();
+          window.NuriPersonalDrafts?.drop('sites');
           void mount();
         });
         message.append(' ', refresh);
@@ -228,17 +267,21 @@
     void mutate({...Object.fromEntries(new FormData(form)), action:editing?'update':'create',
       id:editing?.id || createId, version:editing?.version}, el('editor-status'));
   });
-  el('share-open').addEventListener('click', () => {
-    if (busy || !state?.canShare) return;
-    share.elements.note.value = state.guide.note;
+  function openShare(note, version) {
+    shareVersion = version;
+    share.elements.note.value = note;
     share.hidden = false;
     el('share-open').hidden = true;
     share.elements.note.focus();
+  }
+  el('share-open').addEventListener('click', () => {
+    if (busy || !state?.canShare) return;
+    openShare(state.guide.note, state.guide.version);
   });
   el('share-close').addEventListener('click', closeShare);
   share.addEventListener('submit', event => {
     event.preventDefault();
-    void mutate({action:'share', note:share.elements.note.value, version:state.guide.version}, status);
+    void mutate({action:'share', note:share.elements.note.value, version:shareVersion}, status);
   });
   window.NuriPersonalSites = {select, mount, suspend};
 })();

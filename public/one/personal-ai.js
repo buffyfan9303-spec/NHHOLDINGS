@@ -70,6 +70,12 @@
       for(const form of [view.compose,view.handoffForm]){
         for(const [id,skill] of Object.entries(catalog.skills))form.elements.skill.add(new Option(skill.label,id));
       }
+      if(view.wanted){
+        for(const [form,name] of [[view.compose,'composeSkill'],[view.handoffForm,'handoffSkill']]){
+          const id=view.wanted[name];
+          if(form.elements.skill.value==='auto'&&Object.hasOwn(catalog.skills,id))form.elements.skill.value=id;
+        }
+      }
       updateSkillLabels(view);
     }catch{
       // The built-in request modes remain usable if the shared catalog fails to load.
@@ -173,6 +179,7 @@
         </div>
       </section>
       <form class="personal-form personal-ai-compose" data-ai-compose>
+        <div class="personal-ai-setup" data-ai-setup>
         <div class="personal-ai-starts" role="group" aria-label="크리에이터 빠른 시작" data-ai-starts>
           <button type="button" class="personal-action" data-ai-action="start-mode" data-mode="social">SNS 글 쓰기</button>
           <button type="button" class="personal-action" data-ai-action="start-mode" data-mode="cards">카드뉴스 만들기</button>
@@ -187,6 +194,7 @@
         <label data-ai-social-field hidden>SNS 채널<select name="socialProvider">${selectOptions(socialProviders)}</select></label>
         <p class="personal-ai-mode-note" data-ai-mode-note hidden></p>
         <div data-ai-project hidden><div class="personal-ai-actions"><strong></strong><button type="button" class="btn" data-ai-action="leave-project">일반 대화</button></div></div>
+        </div>
         <label>요청<textarea name="prompt" rows="3" maxlength="6000" required placeholder="할 일이나 정리할 내용을 입력하세요."></textarea></label>
         <div class="personal-ai-actions">
           <button type="submit" class="btn primary" data-ai-send>보내기</button>
@@ -266,7 +274,7 @@
   }
 
   function updateProviders(view,result){
-    const selection=view.compose.elements.provider.value;
+    const selection=view.compose.elements.provider.value||view.wanted?.provider;
     view.providers=(Array.isArray(result.providers)?result.providers:[]).filter(p=>Object.hasOwn(providerLabels,p.id));
     const configured=view.providers.filter(p=>p.configured);
     view.compose.elements.provider.replaceChildren();
@@ -351,13 +359,88 @@
     return wrap;
   }
 
+  // AI 답변의 간단한 마크다운을 DOM 노드로만 만든다(innerHTML 없음). HTML·링크·이미지·표는 받은 글자 그대로 둔다.
+  function inline(target,text,bold=true){
+    let at=0;
+    for(const match of text.matchAll(bold?/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g:/`([^`\n]+)`/g)){
+      const strong=match[2];
+      if(strong!==undefined&&strong!==strong.trim())continue;
+      target.append(text.slice(at,match.index));
+      if(strong===undefined)target.append(node('code','',match[1]));
+      else{const mark=node('strong');inline(mark,strong,false);target.append(mark);}
+      at=match.index+match[0].length;
+    }
+    target.append(text.slice(at));
+    return target;
+  }
+
+  function formatted(source){
+    const body=node('div','personal-ai-text');
+    const lines=source.replace(/\r\n?/g,'\n').split('\n');
+    let paragraph=[],lists=[];
+    const flush=()=>{
+      if(paragraph.length)body.append(inline(node('p'),paragraph.join('\n')));
+      paragraph=[];
+    };
+    for(let index=0;index<lines.length;index++){
+      const line=lines[index];
+      const fence=/^ {0,3}(`{3,})[^`]*$/.exec(line);
+      if(fence){
+        const end=lines.findIndex((next,at)=>at>index&&next.trim().startsWith(fence[1])&&!/[^`]/.test(next.trim()));
+        flush();lists=[];
+        const code=node('pre');
+        code.tabIndex=0;
+        code.append(node('code','',lines.slice(index+1,end<0?undefined:end).join('\n')));
+        body.append(code);
+        if(end<0)break;
+        index=end;
+        continue;
+      }
+      const heading=/^ {0,3}(#{1,6}) +(\S.*)$/.exec(line);
+      if(heading){
+        flush();lists=[];
+        body.append(inline(node('h'+Math.min(6,heading[1].length+2)),heading[2].replace(/ +#+ *$/,'')));
+        continue;
+      }
+      const item=/^([ \t]*)(?:[-*+]|(\d{1,6})[.)]) +(\S.*)$/.exec(line);
+      if(item){
+        flush();
+        const depth=item[1].replace(/\t/g,'    ').length,kind=item[2]?'ol':'ul';
+        while(lists.length&&lists.at(-1).depth>depth)lists.pop();
+        if(lists.length&&lists.at(-1).depth===depth&&lists.at(-1).node.localName!==kind)lists.pop();
+        if(!lists.length||lists.at(-1).depth<depth){
+          const list=node(kind);
+          if(item[2]&&Number(item[2])!==1)list.start=Number(item[2]);
+          (lists.at(-1)?.node.lastElementChild??body).append(list);
+          lists.push({depth,node:list});
+        }
+        lists.at(-1).node.append(inline(node('li'),item[3]));
+        continue;
+      }
+      if(!line.trim()){
+        flush();
+        // 목록 사이 빈 줄은 같은 목록으로 잇는다. 목록이 아닌 줄이 오면 아래에서 끝난다.
+        continue;
+      }
+      if(lists.length&&/^[ \t]/.test(line)&&lists.at(-1).node.lastElementChild){
+        inline(lists.at(-1).node.lastElementChild,'\n'+line.trim());
+        continue;
+      }
+      lists=[];
+      paragraph.push(line);
+    }
+    flush();
+    return body;
+  }
+
   function turn(message,pending=false){
     const entry=node('li','personal-ai-turn');
     const person=node('div','personal-ai-question');
     person.append(node('strong','', '나'),node('p','',message.prompt));
     const answer=node('div','personal-ai-answer');
     const label=node('strong','',providerLabels[message.provider]||'AI');
-    const text=node('p','',message.response||'');
+    // 받는 중에는 글자 그대로 이어 붙이고, 끝난 답변만 제목·목록·굵게·코드로 나눠 그린다.
+    const text=pending?node('p','',message.response||''):formatted(message.response||'');
     if(pending)text.dataset.aiLive='';
     answer.append(label,text);
     const result=receipt(message.action);
@@ -429,6 +512,12 @@
     if(providers.status==='fulfilled')updateProviders(view,providers.value);
     if(messages.status==='fulfilled'){
       view.messages=Array.isArray(messages.value.messages)?[...messages.value.messages].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)):[];
+      // 떠나는 순간 받고 있던 답변이 서버에 저장돼 있으면 같은 요청을 다시 보내지 않도록 요청칸을 비운다.
+      if(view.sent){
+        const {prompt,known}=view.sent;
+        if(view.compose.elements.prompt.value.trim()===prompt&&view.messages.some(message=>message.prompt===prompt&&!known.includes(message.id)))view.compose.elements.prompt.value='';
+        view.sent=null;
+      }
       paintHistory(view,true);
     }
     view.ready=providers.status==='fulfilled'&&messages.status==='fulfilled';
@@ -437,6 +526,7 @@
     if(view.dock.open&&view.handoff.hidden&&document.visibilityState==='visible'){
       if(!view.providers.some(provider=>provider.configured))view.setup.elements.provider.focus({preventScroll:true});
       else if(view.dock.contains(document.activeElement)&&document.activeElement.matches('[data-ai-action="settings"]'))view.compose.elements.prompt.focus({preventScroll:true});
+      refocus(view);
     }
   }
 
@@ -466,6 +556,12 @@
       if(!current(view)||check.signal.aborted)return;
       applyProfile(view,profile);
       note.textContent='';
+      if(view.rules){
+        // 떠나 있는 동안 다른 곳에서 바뀌었으면 쓰기 시작한 버전으로 저장해, 모르는 채 덮어쓰지 않는다.
+        view.profileForm.elements.instructions.value=view.rules.text;
+        view.rulesVersion=view.rules.version;
+        view.rules=null;
+      }
     }catch(error){
       if(current(view)&&!check.signal.aborted)note.textContent=error.message;
     }finally{
@@ -473,6 +569,7 @@
         view.profileCheck=null;
         view.profileForm.querySelector('button').disabled=!view.profile;
         view.profileForm.elements.instructions.disabled=!view.profile;
+        refocus(view);
       }
     }
   }
@@ -487,14 +584,15 @@
     view.profileForm.elements.instructions.disabled=true;
     try{
       const instructions=view.profileForm.elements.instructions.value;
-      const profile=await json(view,'profile',{instructions,version:view.profile.version},check.signal);
+      const profile=await json(view,'profile',{instructions,version:view.rulesVersion??view.profile.version},check.signal);
       if(!current(view)||check.signal.aborted)return;
+      view.rulesVersion=undefined;
       applyProfile(view,profile);
       refreshHandoff(view);
       note.textContent='내 업무 원칙을 저장했습니다.';
     }catch(error){
       if(current(view)&&!check.signal.aborted){
-        if(error.status===409)view.profile=null;
+        if(error.status===409){view.profile=null;view.rulesVersion=undefined;}
         note.textContent=error.message;
       }
     }finally{
@@ -549,6 +647,17 @@
     return [today.kst,...(items.length||scheduled.length?[...items,...scheduled]:['포함할 업무나 일정이 없습니다.'])].filter(Boolean).join('\n');
   }
 
+  function showHandoffOutput(view,text){
+    const output=view.handoff.querySelector('[data-ai-handoff-output]'),site=subscriptionSites[view.handoffForm.elements.provider.value];
+    output.querySelector('textarea').value=text;
+    const link=output.querySelector('a');
+    link.href=site.url;
+    link.textContent=site.label+' 열기 ↗';
+    view.handoffForm.hidden=true;
+    output.hidden=false;
+    return output;
+  }
+
   async function prepareHandoff(view,event){
     event.preventDefault();
     if(!current(view))return;
@@ -587,13 +696,7 @@
         sections.push('오늘의 개인 업무 자료 · 한국 시간\n'+formatToday(today));
       }
       if(!current(view)||view.handoffCheck!==check)return;
-      const output=view.handoff.querySelector('[data-ai-handoff-output]');
-      output.querySelector('textarea').value=sections.join('\n\n');
-      const link=output.querySelector('a');
-      link.href=subscriptionSites[provider].url;
-      link.textContent=subscriptionSites[provider].label+' 열기 ↗';
-      form.hidden=true;
-      output.hidden=false;
+      const output=showHandoffOutput(view,sections.join('\n\n'));
       view.handoff.querySelector('[data-ai-handoff-content]').scrollTop=0;
       output.querySelector('[data-ai-action="copy-handoff"]').focus({preventScroll:true});
     }catch(error){
@@ -786,7 +889,11 @@
     if(button.disabled)(dir<0?next:prev).focus({preventScroll:true});
   }
 
+  const closeMs=180;
+  const still=window.matchMedia('(prefers-reduced-motion: reduce)');
   function show(view,focus=false){
+    clearTimeout(view.leaving);
+    view.dock.inert=false;
     view.root.classList.add('is-open');
     const modal=!media.matches;
     if(view.dock.open&&view.dock.matches(':modal')!==modal)view.dock.close();
@@ -804,8 +911,13 @@
     const opener=view.weeklyDraft?.opener;
     if(view.weeklyDraft)setHandoff(view,false);
     else refreshHandoff(view);
-    view.root.classList.remove('is-open');
+    clearTimeout(view.leaving);
+    const leave=view.dock.open&&!still.matches&&window.CSS?.supports?.('transition-behavior','allow-discrete');
     if(view.dock.open)view.dock.close();
+    // 닫히는 동안(CSS 전환)에는 자리만 남고 누르거나 포커스할 수 없다. 포커스는 아래에서 바로 돌려준다.
+    view.dock.inert=true;
+    if(leave)view.leaving=setTimeout(()=>view.root.classList.remove('is-open'),closeMs);
+    else view.root.classList.remove('is-open');
     view.toggle.setAttribute('aria-expanded','false');
     if(restore&&opener?.isConnected)opener.focus({preventScroll:true});
     else if(restore&&view.toggle.isConnected&&!view.toggle.disabled)view.toggle.focus({preventScroll:true});
@@ -878,6 +990,8 @@
     view.stream?.abort();
     view.toggle.disabled=true;
     hide(view);
+    clearTimeout(view.leaving);
+    view.root.classList.remove('is-open');
     view.root.replaceChildren();
     active=null;
   }
@@ -894,7 +1008,8 @@
     const dock=root.querySelector('dialog');
     const view={owner,root,toggle,dock,compose:dock.querySelector('[data-ai-compose]'),setup:dock.querySelector('[data-ai-settings]'),
       handoff:dock.querySelector('#personal-ai-handoff'),handoffForm:dock.querySelector('[data-ai-handoff-form]'),
-      profileForm:dock.querySelector('[data-ai-profile-form]'),status:dock.querySelector('[data-ai-status]'),history:dock.querySelector('[data-ai-history]'),providers:[],messages:[]};
+      profileForm:dock.querySelector('[data-ai-profile-form]'),status:dock.querySelector('[data-ai-status]'),history:dock.querySelector('[data-ai-history]'),providers:[],messages:[],
+      importForm:dock.querySelector('[data-ai-import]')};
     active=view;
     toggle.disabled=false;
     toggle.hidden=false;
@@ -909,6 +1024,63 @@
       if(resume.pane)setHandoff(view,true,resume.pane);
     }
     resume=null;
+    restore(view);
+  }
+
+  // 탭을 떠나는 순간의 요청·구독 AI 입력. personal.js의 보관함이 소유자 ID와 함께 메모리에만 둔다. API 키·모델 설정 폼은 읽지 않는다.
+  const read=form=>Object.fromEntries([...form.elements].filter(field=>field.name&&field.type!=='password').map(field=>[field.name,field.type==='checkbox'?field.checked:field.value]));
+  function write(form,values){
+    for(const [name,value] of Object.entries(values)){
+      const field=form.elements[name];
+      if(!field)continue;
+      if(field.type==='checkbox')field.checked=value;
+      else if(!field.options||[...field.options].some(option=>option.value===value&&!option.disabled))field.value=value;
+    }
+  }
+  function keep(view){
+    const drafts=window.NuriPersonalDrafts;
+    if(!drafts)return;
+    const output=view.handoff.querySelector('[data-ai-handoff-output]'),work=view.profileForm.elements.instructions;
+    const field=document.activeElement,form=[view.compose,view.handoffForm,view.importForm,view.profileForm].find(entry=>entry.contains(field));
+    // 업무 원칙을 아직 못 불러왔으면 앞서 보관한 입력을 그대로 넘긴다.
+    const rules=view.profile?work.value!==view.profile.instructions?{text:work.value,version:view.rulesVersion??view.profile.version}:null:view.rules;
+    drafts.keep(view.owner,'ai',{project:view.project,compose:{...read(view.compose),provider:view.compose.elements.provider.value||view.wanted?.provider},
+      handoff:read(view.handoffForm),skills:{composeSkill:view.skillCatalog?view.compose.elements.skill.value:view.wanted?.composeSkill,
+        handoffSkill:view.skillCatalog?view.handoffForm.elements.skill.value:view.wanted?.handoffSkill},
+      output:output.hidden?null:view.handoff.querySelector('[data-ai-handoff-text]').value,importing:read(view.importForm),rules,
+      weekly:view.weeklyDraft?{plan:view.weeklyDraft.plan,fields:view.weeklyDraft.fields}:null,
+      sent:view.stream?{prompt:view.pending?.prompt,known:view.messages.map(message=>message.id)}:view.sent,
+      focus:form&&field.name&&field.type!=='password'?{form:form===view.compose?'compose':form===view.handoffForm?'handoffForm':form===view.importForm?'importForm':'profileForm',
+        name:field.name,start:field.selectionStart,end:field.selectionEnd,top:field.scrollTop}:view.focusBack});
+  }
+  function restore(view){
+    const drafts=window.NuriPersonalDrafts,kept=drafts?.peek(view.owner,'ai');
+    if(!kept)return;
+    drafts.drop('ai');
+    // 닫혀 있던 프로젝트 대화는 쓰던 요청이 있을 때만 그 대화로 되돌린다.
+    if(kept.project&&kept.compose.prompt)setProject(view,kept.project);
+    write(view.compose,kept.compose);
+    write(view.handoffForm,kept.handoff);
+    write(view.importForm,kept.importing);
+    view.wanted={provider:kept.compose.provider,...kept.skills};
+    view.rules=kept.rules;view.sent=kept.sent;view.focusBack=kept.focus;
+    if(kept.weekly){
+      view.weeklyDraft={opener:null,...kept.weekly};
+      view.handoff.querySelector('[data-ai-weekly-import]').hidden=!kept.weekly.plan;
+      const weekly=view.handoffForm.elements.weekly;
+      weekly.disabled=false;weekly.closest('label').hidden=false;
+    }
+    if(kept.output!==null)showHandoffOutput(view,kept.output);
+    modeChanged(view);
+    setControls(view);
+    refocus(view);
+  }
+  function refocus(view){
+    const {form,name,...range}=view.focusBack??{};
+    const field=form&&view[form].elements[name];
+    if(!field||field.disabled||!view.dock.open||!field.checkVisibility?.())return;
+    view.focusBack=null;
+    window.NuriPersonalDrafts?.focus(view.dock,field,range);
   }
 
   // Entry chips only pick an existing mode; nothing is generated until the user presses send.
@@ -968,6 +1140,12 @@
   function selectProject(view,project){
     if(view.stream){status(view,'답변이 끝난 뒤 대화를 바꿔 주세요.');return false;}
     if(view.weeklyDraft)setHandoff(view,false);
+    setProject(view,project);
+    show(view,true);
+    return true;
+  }
+
+  function setProject(view,project){
     if(view.project?.id!==project?.id){
       view.loadingCheck?.abort();
       view.loadingCheck=null;view.loading=false;view.ready=false;
@@ -980,8 +1158,6 @@
       view.compose.elements.skill.value='auto';
       modeChanged(view);paintHistory(view);
     }
-    show(view,true);
-    return true;
   }
 
   function openProject(id,name){
@@ -1030,7 +1206,8 @@
 
   function suspend(){
     if(!active)return;
-    resume=active.dock.open&&!active.weeklyDraft?{owner:active.owner,project:active.project,pane:active.handoff.hidden?null:active.externalAI?'import':active.handoffPane}:null;
+    keep(active);
+    resume=active.dock.open&&(!active.weeklyDraft||window.NuriPersonalDrafts)?{owner:active.owner,project:active.project,pane:active.handoff.hidden?null:active.externalAI?'import':active.handoffPane}:null;
     dispose(active);
   }
 
