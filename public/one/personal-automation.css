@@ -124,9 +124,6 @@
 .auto-fields label :is(input,select,textarea):not([type="checkbox"]) {
   margin-top:4px;
 }
-[data-auto-filter] select {
-  min-height:44px;
-}
 .auto-fields input:is([type="date"],[type="time"]) {
   box-sizing:border-box;
   max-width:100%;
@@ -134,7 +131,7 @@
 .auto-fields input::-webkit-date-and-time-value {
   text-align:start;
 }
-.auto-fields label select {
+:is(.auto-fields label,[data-auto-filter]) select {
   appearance:none;
   overflow:hidden;
   padding-inline:12px 38px;
@@ -208,7 +205,7 @@
   }
 }
 @media (forced-colors:active) {
-  .auto-fields label select {
+  :is(.auto-fields label,[data-auto-filter]) select {
     appearance:auto;
     background-image:none;
     padding-inline-end:12px;
