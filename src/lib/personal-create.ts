@@ -48,6 +48,8 @@ class Problems {
   list:string[]=[];
   add(message:string){if(this.list.length<20)this.list.push(message);}
 }
+// 결제·비밀번호를 묻는 입력 칸 이름. 회원 카드·포인트 카드 번호는 결제 정보가 아니다.
+const secretField=/(?<!(?:회원|멤버십|포인트|적립|도서)\s*)카드\s*번호|\bcvc\b|\bcvv\b|card[\s_-]*(?:number|num|no)\b|비밀\s*번호|패스워드|passw(?:or)?d|계좌\s*번호|주민\s*(?:등록)?\s*번호/i;
 function obj(value:unknown):Record<string,unknown>{return value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};}
 function str(p:Problems,value:unknown,label:string,max:number,optional=false){
   const text=typeof value==='string'?value.replace(/\s+/g,' ').trim():'';
@@ -104,6 +106,7 @@ export function validateContent(k:CreateKind,raw:unknown):{content:CreateContent
         const type=pick(p,x.type,'입력 칸 '+(i+1)+' 형식',['text','number','date','select'] as const);
         const options=type==='select'?list(p,x.options,'입력 칸 '+(i+1)+' 선택지',2,8).map((v,j)=>str(p,v,'선택지 '+(j+1),20)):[];
         return {label:str(p,x.label,'입력 칸 '+(i+1)+' 이름',20),type,options};})}};
+    content.form.fields.forEach((f,i)=>{if(secretField.test(f.label))p.add('입력 칸 '+(i+1)+'은(는) 결제·비밀번호·주민번호를 묻지 않아야 합니다. 다른 칸으로 바꾸세요.');});
     if(content.form.fields[0]&&content.form.fields[0].type==='select')p.add('첫 입력 칸은 제목으로 쓰이므로 text 형식이어야 합니다.');
     return {content,problems:p.list,fixes};
   }
@@ -332,15 +335,39 @@ export function draftContent(k:CreateKind,brief:string):CreateContent {
 }
 
 // ---------- 결과 HTML 정적 검사: sandbox에서 깨지거나 외부로 새는 코드가 없는지 ----------
+// 안내 문장("카드 번호는 받지 않습니다", "fetch(")은 문제가 아니다. 태그 속성과 스크립트 코드만 본다.
+type Tag={name:string;attrs:Record<string,string>};
+function tagsOf(markup:string):Tag[]{
+  return [...markup.matchAll(/<([a-z][\w-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(m=>({name:m[1].toLowerCase(),
+    attrs:Object.fromEntries([...m[2].matchAll(/([^\s=/"'>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)].map(a=>[a[1].toLowerCase(),a[2]??a[3]??a[4]??'']))}));
+}
+const outsideUrl=/^\s*(?:https?:)?\/\//i;
+const outsideCss=/(?:url\(\s*["']?|@import\s+["']?)\s*(?:https?:)?\/\//i;
+function asksSecret(markup:string){
+  const fields=tagsOf(markup).filter(t=>['input','textarea','select'].includes(t.name));
+  if(fields.some(({attrs})=>attrs.type?.toLowerCase()==='password'||/(?:^|\s)cc-/i.test(attrs.autocomplete??'')
+    ||['name','id','placeholder','aria-label','title'].some(key=>secretField.test(attrs[key]??''))))return true;
+  const ids=new Set(fields.map(f=>f.attrs.id).filter(Boolean));
+  return [...markup.matchAll(/<label\b((?:"[^"]*"|'[^']*'|[^"'>])*)>([\s\S]*?)<\/label>/gi)].some(m=>{
+    const target=tagsOf('<label'+m[1]+'>')[0]?.attrs.for;
+    return (/<(?:input|textarea|select)\b/i.test(m[2])||!!target&&ids.has(target))&&secretField.test(m[2].replace(/<select[\s\S]*?<\/select>/gi,'').replace(/<[^>]*>/g,' '));
+  });
+}
 export function checkHtml(k:CreateKind,html:string):Check[] {
-  const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
+  const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]);
+  // 스크립트에 함께 넣은 상품 자료(JSON 문자열 값)는 글이므로 빼고 코드만 본다.
+  const code=scripts.map(text=>text.replace(/(?<=[:,[]\s*)"(?:[^"\\\n]|\\.)*"/g,'""')).join('\n');
+  const styles=[...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(m=>m[1]);
+  const markup=html.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi,'$1'),tags=tagsOf(markup);
   const compiles=scripts.every(code=>{try{new Script(code);return true;}catch{return false;}});
   const markers:Record<CreateKind,string[]>={shop:['products','cart','checkout'],landing:['hero','cta'],app:['app','app-form'],poster:['poster','image-prompt'],motion:['scene-player','video-prompt']};
   return [
     {id:'document',label:'HTML 문서·한국어·모바일 화면 설정',ok:/^<!DOCTYPE html>/.test(html)&&/<html lang="ko">/.test(html)&&/name="viewport" content="width=device-width, initial-scale=1"/.test(html)},
-    {id:'offline',label:'외부 파일·추적 코드 없이 동작',ok:!/(?:src|href)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(html)&&!/url\(\s*["']?(?:https?:)?\/\//i.test(html)&&!/<script[^>]+src=/i.test(html)},
-    {id:'sandbox',label:'저장소·쿠키·네트워크 미사용(시범 링크 격리)',ok:!/localStorage|sessionStorage|document\.cookie|indexedDB|fetch\(|XMLHttpRequest|WebSocket|sendBeacon/.test(html)},
-    {id:'payment',label:'결제·카드 정보 입력 칸 없음',ok:!/cc-number|card-?number|카드\s*번호|type="password"/i.test(html)},
+    {id:'offline',label:'외부 파일·추적 코드 없이 동작',ok:!tags.some(t=>t.name==='script'&&'src' in t.attrs||['src','href','srcset','poster','data','action','xlink:href'].some(key=>outsideUrl.test(t.attrs[key]??''))||outsideCss.test(t.attrs.style??''))
+      &&!styles.some(css=>outsideCss.test(css))&&!/(?:src|href)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(code)},
+    {id:'sandbox',label:'저장소·쿠키·네트워크 미사용(시범 링크 격리)',ok:!/localStorage|sessionStorage|document\.cookie|indexedDB|fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/
+      .test([code,...tags.flatMap(t=>Object.entries(t.attrs).filter(([key])=>key.startsWith('on')).map(([,value])=>value))].join('\n'))},
+    {id:'payment',label:'결제·카드 정보 입력 칸 없음',ok:!asksSecret(markup)},
     {id:'script',label:'스크립트 문법 오류 없음',ok:compiles},
     {id:'motion',label:'모션 감소 설정 존중',ok:/prefers-reduced-motion/.test(html)},
     {id:'parts',label:createKinds[k]+' 필수 구성',ok:markers[k].every(name=>html.includes('data-nuri="'+name+'"'))},
