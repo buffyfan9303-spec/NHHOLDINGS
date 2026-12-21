@@ -30,7 +30,7 @@ function item(id,extra={}){
 }
 
 async function scenario(page,tag,width){
- const posts=[];let refineMode='slow',reviseMode='fail',revertMode='fail',gate=null,unshareSlow=false;
+ const posts=[];let refineMode='slow',reviseMode='fail',revertMode='fail',applyMode='fail',gate=null,unshareSlow=false;
  const state={creations:[item(parentId),item(legacyId,{title:'예전에 만든 세무 상담 페이지',kind:'landing',kindLabel:'웹페이지',revisable:false})],jev:{configured:false,version:0}};
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
@@ -51,6 +51,14 @@ async function scenario(page,tag,width){
     return route.fulfill({json:{brief:'제주 감귤로 만든 수제 잼을 선물용과 정기배송으로 파는 쇼핑몰. 30~40대 선물 구매자 대상, 따뜻하고 깔끔한 분위기, 상품 6~8개와 선물 포장 안내 포함.',
      added:['대상: 30~40대 선물 구매자','분위기: 따뜻하고 깔끔하게'],questions:['정기배송 주기는 어떻게 할까요?'],provider:'openai'}});
    }
+   if(body.action==='create'&&body.parentId&&body.apply){
+    if(applyMode==='fail'){applyMode='ok';return route.fulfill({status:502,json:{error:'잠시 후 다시 시도해 주세요.'}});}
+    const from=state.creations.find(c=>c.id===body.parentId);
+    const next=item(body.requestId,{parentId:body.parentId,instruction:'보류한 변경 적용',source:'openai',link:'/try/'+'a'.repeat(32),version:2,createdAt:new Date().toISOString(),
+     changes:from.held.filter(h=>body.apply.includes(h.path)).map(h=>h.label),revertible:body.apply.map(()=>true),changePaths:body.apply,held:from.held.filter(h=>!body.apply.includes(h.path))});
+    state.creations=[next,...state.creations];
+    return route.fulfill({json:next});
+   }
    if(body.action==='create'&&body.parentId&&body.revert){
     if(revertMode==='fail'){revertMode='ok';return route.fulfill({status:502,json:{error:'잠시 후 다시 시도해 주세요.'}});}
     if(revertMode==='slow'){revertMode='ok';await new Promise(resolve=>{gate=resolve;});}
@@ -64,7 +72,8 @@ async function scenario(page,tag,width){
     if(reviseMode==='slow')await new Promise(resolve=>{gate=resolve;});
     const child=item(body.requestId,{parentId:body.parentId,instruction:body.instruction,link:'/try/'+'d'.repeat(32),version:2,createdAt:new Date().toISOString(),
      changes:['강조색: #2f6f5e → #2f9e44','상품 1 가격: 12,000 → 9,000','상품 6개 → 8개','배송 안내 문구 수정'],
-     revertible:[true,true,false,false],changePaths:['palette.accent','products.0.price',null,null]});
+     revertible:[true,true,false,false],changePaths:['palette.accent','products.0.price',null,null],
+     held:[{label:'무료배송 기준: 50,000 → 0',path:'freeShippingOver'},{label:'상품 3 가격: 8,000 → 12,000',path:'products[2].price'},{label:'교환·반품 안내 문구 수정',path:'returnNote'}]});
     state.creations=[child,...state.creations];
     return route.fulfill({json:child});
    }
@@ -167,11 +176,11 @@ async function scenario(page,tag,width){
  assert.equal(posts[1].requestId,posts[0].requestId,'retry reuses the request id');
  if(shots)await page.screenshot({path:shots+'/create-revise-pending-'+tag+'.png',fullPage:true});
  gate();
- await page.getByText('새 판을 만들었습니다.').waitFor();
+ await page.getByText('지시에 없던 변경 3개는 보류했습니다.').waitFor();
  const featured=root.locator('[data-create-result] .create-card.is-featured');
  assert.match(await featured.locator('.create-lineage').textContent(),/고친 판 · 원본: 제주 감귤 잼 공방 · 지시: 첫 상품 가격을 9천 원으로/);
- assert.equal(await featured.locator('.create-changes li').count(),4);
- assert.match(await featured.locator('.create-changes').textContent(),/상품 1 가격: 12,000 → 9,000/);
+ assert.equal(await featured.locator('[aria-label="바뀐 점"] li').count(),4);
+ assert.match(await featured.locator('[aria-label="바뀐 점"]').textContent(),/상품 1 가격: 12,000 → 9,000/);
  assert.equal(await featured.getByRole('link',{name:'시범 링크 열기'}).getAttribute('href'),'/try/'+'d'.repeat(32));
  assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'시범 링크 열기','focus moves to the new link');
  assert.equal(await root.locator('.create-revise').count(),0,'revise form closes after success');
@@ -206,13 +215,40 @@ async function scenario(page,tag,width){
  assert.ok(overflowRevert<=0,'no overflow after revert at '+width+': '+overflowRevert);
  if(shots)await settle(page),await page.screenshot({path:shots+'/create-revert-'+tag+'.png',fullPage:true});
 
+ // 2-1b. 보류한 변경: 목록에 남은 판에서도 하나씩·모두 적용한다. 화면은 위치만 보내고, 실패 뒤 다시 누르면 같은 요청 ID다.
+ await root.locator('[data-create-family="'+parentId+'"] [data-create-versions]').click();
+ const heldCard=root.locator('[data-create-id="'+childId+'"]');
+ const applies=heldCard.locator('[data-create-apply]');
+ assert.equal(await applies.count(),3);
+ assert.equal(await applies.first().getAttribute('aria-label'),'‘무료배송 기준: 50,000 → 0’ 적용한 새 판 만들기');
+ for(const box of await applies.evaluateAll(list=>list.map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height];})))
+  assert.ok(box[0]>=44&&box[1]>=44,'apply hit area is at least 44px: '+box);
+ posts.length=0;
+ await applies.first().click();
+ await page.getByText('다시 누르면 같은 요청으로 이어서 만듭니다.').waitFor();
+ await root.locator('[data-create-id="'+childId+'"] [data-create-apply="freeShippingOver"]').click();
+ await page.getByText('적용한 새 판을 만들었습니다.').waitFor();
+ assert.equal(posts.length,2);
+ assert.equal(posts[1].requestId,posts[0].requestId,'apply retry reuses the request id');
+ assert.deepEqual([posts[1].action,posts[1].parentId,posts[1].apply,posts[1].source,posts[1].revert],['create',childId,['freeShippingOver'],'draft',undefined]);
+ const applied=root.locator('[data-create-result] .create-card.is-featured');
+ assert.equal(await applied.locator('[data-create-apply]').count(),2,'the rest stays held on the new version');
+ if(shots)await settle(page),await page.screenshot({path:shots+'/create-held-'+tag+'.png',fullPage:true});
+ await applied.getByRole('button',{name:'모두 적용'}).click();
+ await page.waitForFunction(()=>!document.querySelector('[data-create-result] [data-create-apply]'));
+ assert.deepEqual(posts[2].apply,['products[2].price','returnNote']);
+ const overflowHeld=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+ assert.ok(overflowHeld<=0,'no overflow with held changes at '+width+': '+overflowHeld);
+ // 뒤 검사가 기대하는 판 구성으로 되돌린다.
+ state.creations=state.creations.filter(c=>!posts.some(p=>p.requestId===c.id));
+
  // 2-2. 화면을 다시 열어도(새로고침과 같음) 목록에 있는 이전 판에서 바로 되돌릴 수 있다.
  await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});
  await page.evaluate(()=>window.NuriPersonalCreate.mount());
  await root.locator('[data-create-family="'+parentId+'"] [data-create-versions]').click();
  const listedChild=root.locator('[data-create-list] [data-create-id="'+childId+'"]');
  assert.equal(await listedChild.locator('[data-create-revert]').count(),2,'list cards keep revert buttons after a reload');
- assert.equal(await listedChild.locator('.create-changes li').count(),4,'revertible list cards show every change');
+ assert.equal(await listedChild.locator('[aria-label="바뀐 점"] li').count(),4,'revertible list cards show every change');
  // 2-3. 키보드로 고쳐 만들기를 닫으면 같은 카드의 버튼으로 초점이 돌아온다(취소도 같다).
  const headCard=root.locator('[data-create-list] [data-create-id="'+revertId+'"]');
  await headCard.getByRole('button',{name:'고쳐 만들기'}).focus();

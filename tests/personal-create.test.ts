@@ -355,6 +355,48 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.match(undoneHtml,/#2f6f5e/i);
     await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+undone.id]);
     tick();
+    // 지시에 없는 가격·배송 변경은 적용하지 않고 보류한다. 고른 것만, 또는 모두 AI 없이 적용한다.
+    const ownerRow = async (id:string) => (await database.query<{data:{held:unknown[]}}>("SELECT data FROM nh_documents WHERE id=$1",[users.owner.id+':'+id])).rows[0].data;
+    replies.openai = [JSON.stringify({edits:[{path:'palette.accent',value:'#2f7d4f'},{path:'products[0].price',value:99000},{path:'shippingFee',value:0},{path:'returnNote',value:'교환과 반품이 안 됩니다.'}]})];
+    const guarded = await json(await revise('owner',shopId,'색을 초록으로'));
+    assert.deepEqual(guarded.changes,['강조색: #2f6f5e → #2f7d4f']);
+    assert.deepEqual(guarded.held.map((h:{path:string})=>h.path).sort(),['products[0].price','returnNote','shippingFee']);
+    assert.ok(guarded.held.some((h:{label:string})=>h.label==='상품 1 가격: 12,000 → 99,000'));
+    assert.ok(guarded.held.every((h:object)=>Object.keys(h).sort().join()==='label,path'));
+    const guardedHtml = await (await open(guarded.link)).text();
+    assert.match(guardedHtml,/12,000원/);
+    assert.doesNotMatch(guardedHtml,/99,000원|반품이 안 됩니다/);
+    const heldCalls = calls.length;
+    const apply = (account:Account, parentId:string, chosen:unknown, requestId:string = randomUUID(), extra:object = {}) =>
+      act(request(account,{action:'create',requestId,parentId,apply:chosen,source:'draft',...extra}));
+    await json(await apply('owner',guarded.id,['shippingNote']),400);
+    await json(await apply('owner',guarded.id,[]),400);
+    await json(await apply('friend',guarded.id,['shippingFee']),404);
+    tick();
+    await json(await apply('owner',guarded.id,['shippingFee'],randomUUID(),{revert:['palette.accent']}),400);
+    const applyId = randomUUID();
+    const one = await json(await apply('owner',guarded.id,['products[0].price'],applyId));
+    assert.deepEqual(one.changes,['상품 1 가격: 12,000 → 99,000']);
+    assert.deepEqual(one.held.map((h:{path:string})=>h.path).sort(),['returnNote','shippingFee'],'the rest stays applicable');
+    assert.match(one.instruction,/^보류한 변경 적용: 상품 1 가격/);
+    assert.equal((await json(await apply('owner',guarded.id,['products[0].price'],applyId))).link,one.link,'same request makes one version');
+    await json(await apply('owner',guarded.id,['shippingFee'],applyId),409);
+    // 적용한 판에서도 바뀐 점 되돌리기가 맞게 동작하고, 남은 보류 목록이 이어진다.
+    tick();
+    const undoApplied = await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:one.id,revert:['products[0].price'],source:'draft'})));
+    assert.deepEqual(undoApplied.changes,['상품 1 가격: 99,000 → 12,000']);
+    assert.equal(undoApplied.held.length,2);
+    const every = await json(await apply('owner',one.id,one.held.map((h:{path:string})=>h.path)));
+    assert.deepEqual(every.held,[]);
+    assert.match(await (await open(every.link)).text(),/반품이 안 됩니다/);
+    assert.equal(calls.length,heldCalls,'applying held changes never calls AI');
+    assert.equal((await ownerRow(guarded.id)).held.length,3,'source version is untouched');
+    // 지시에 없는 변경만 왔으면 실패로 끝내지 않고 보류 목록을 보여 준다.
+    replies.openai = [JSON.stringify({edits:[{path:'shippingFee',value:0}]})];
+    const onlyHeld = await json(await revise('owner',shopId,'더 고급스럽게'));
+    assert.deepEqual([onlyHeld.status,onlyHeld.changes,onlyHeld.held.length],['ready',[],1]);
+    for (const made of [guarded,one,undoApplied,every,onlyHeld]) await database.query("DELETE FROM nh_documents WHERE id=$1",[users.owner.id+':'+made.id]);
+    tick();
     // 같은 요청 ID를 다른 지시에 다시 쓰면 거절하고, 같은 지시면 같은 결과를 돌려준다.
     await json(await revise('owner',shopId,'다른 지시입니다','openai',revisedId),409);
     assert.equal((await json(await revise('owner',shopId,'첫 상품 가격을 9천 원으로, 색은 초록 계열로','openai',revisedId))).link,revised.link);

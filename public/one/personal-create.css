@@ -153,3 +153,5 @@
 .create-revert:focus-visible {outline:2px solid var(--teal);outline-offset:-2px}
 .create-revert:disabled {opacity:.5;cursor:progress}
 .create-changes:has(.create-revert) {row-gap:14px}
+/* 보류한 변경: 설명 줄과 44px 버튼이 겹치지 않게 위아래만 띄운다. */
+.create-held .create-changes {margin-block:14px}

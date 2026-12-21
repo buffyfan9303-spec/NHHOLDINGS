@@ -5,6 +5,7 @@ import {uuidPattern} from '@/server/personal-workspace.cjs';
 import {MarketError, textValue} from '@/lib/security';
 import {reviewWithJev} from '@/lib/personal-jev';
 import {generatePersonalAI, isPersonalAIProvider, listPersonalAIProviders, type PersonalAIMessage, type PersonalAIProvider} from '@/lib/personal-ai-providers';
+import {applyHeld, holdUnasked, type HeldEdit} from '@/lib/personal-create-guard';
 import {contrast, renderCreation, type AppContent, type CreateContent, type CreateKind, type LandingContent, type MotionContent,
   type PosterContent, type ShopContent} from '@/lib/personal-create-templates';
 
@@ -24,7 +25,10 @@ type Creation = {
   content?:CreateContent|null; parentId?:string|null; instruction?:string; changes?:string[]; fingerprint?:string;
   // changePaths[i]: changes[i]가 가리키는 내용 위치. 하나씩 되돌리기에 쓴다('그 밖에 N곳' 묶음은 null).
   changePaths?:(string|null)[];
+  // held: AI가 냈지만 지시에 없어 적용하지 않은 보호 변경(가격·배송·교환·날짜·연락처·상호). 화면에서 골라 적용한다.
+  held?:Held[];
 };
+type Held = HeldEdit&{label:string};
 type Actor = {id:string;email:string};
 const kind = 'personal-creation';
 const owned = "workspace='live' AND kind='"+kind+"' AND id=$1 AND data->>'ownerId'=$2";
@@ -253,6 +257,19 @@ function valueAt(content:unknown,path:string):unknown{
   return node;
 }
 
+// 위치를 사람이 읽는 이름으로: products[2].price → 상품 3 가격
+function pathLabel(path:string){
+  return [...path.matchAll(/([A-Za-z]+)|\[(\d+)\]/g)].map(m=>m[1]?fieldLabels[m[1]]??m[1]:String(Number(m[2])+1)).filter(Boolean).join(' ');
+}
+function labelHeld(content:CreateContent,held:HeldEdit[]):Held[]{
+  return held.map(edit=>{
+    if(edit.remove){const row=valueAt(content,edit.path) as {name?:string}|undefined;return {...edit,label:pathLabel(edit.path)+(row?.name?' ‘'+row.name+'’':'')+' 빼기'};}
+    const applied=applyHeld(content,[edit],[edit.path]);
+    const entries=applied?changeEntries(content,applied.content,3):[];
+    return {...edit,label:entries.length===1?entries[0].label:pathLabel(edit.path)+' 수정'};
+  });
+}
+
 // ---------- 요청 다듬기: 짧은 요청을 만들기 좋은 요청으로 구체화한다. 저장하지 않고 제안만 돌려준다 ----------
 const refineSystem = `당신은 한국 시장을 잘 아는 기획자입니다. 사용자가 원클릭 만들기에 넣을 짧은 요청을, AI가 바로 좋은 결과를 만들 수 있는 구체적인 요청으로 다듬어 주세요.
 규칙:
@@ -341,7 +358,9 @@ function view(id:string,data:Creation){
     revisable:data.status==='ready'&&!!data.content,parentId:data.parentId??null,instruction:data.instruction??'',changes:data.changes??[],
     // 바뀐 점마다 되돌릴 수 있는지(위치가 있고 원본이 있는 새 판만). 화면은 이 값으로 '되돌리기' 버튼을 붙인다.
     revertible:(data.changes??[]).map((_,i)=>data.status==='ready'&&!!data.content&&!!data.parentId&&typeof data.changePaths?.[i]==='string'),
-    changePaths:(data.changes??[]).map((_,i)=>typeof data.changePaths?.[i]==='string'?data.changePaths[i]:null)};
+    changePaths:(data.changes??[]).map((_,i)=>typeof data.changePaths?.[i]==='string'?data.changePaths[i]:null),
+    // 지시에 없어 적용하지 않은 변경. 값은 서버에만 두고 화면에는 이름과 위치만 준다.
+    held:data.status==='ready'&&data.content?(data.held??[]).map(({label,path})=>({label,path})):[]};
 }
 const docId=(actor:string,id:string)=>actor+':'+id;
 
@@ -354,8 +373,8 @@ export async function listCreations(actor:string){
 
 // 직전 결과로 돌아가는 것은 그 결과가 자체 검사도 통과할 때만이다. 아니면 이전처럼 다음 AI로 넘어간다.
 const publishable=(k:CreateKind,content:CreateContent)=>checkHtml(k,renderCreation(k,content)).every(check=>check.ok);
-type Plan={first:PersonalAIMessage[];reviewBrief:string;current?:CreateContent};
-type Made={provider:PersonalAIProvider;content:CreateContent;fixes:string[];rounds:number;review:Awaited<ReturnType<typeof reviewWithJev>>;changes:Change[];fallback?:boolean};
+type Plan={first:PersonalAIMessage[];reviewBrief:string;current?:CreateContent;instruction?:string};
+type Made={provider:PersonalAIProvider;content:CreateContent;fixes:string[];rounds:number;review:Awaited<ReturnType<typeof reviewWithJev>>;changes:Change[];held:Held[];fallback?:boolean};
 async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProvider[],signal?:AbortSignal):Promise<Made>{
   let lastError:unknown=null;
   const edits=!!plan.current;
@@ -367,14 +386,22 @@ async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProv
       let output=await generatePersonalAI(actor,provider,plan.first,{signal});
       for(let round=1;;round++){
         const parsed=parseJson(output);
-        let problems:string[],result:ReturnType<typeof validateContent>|null=null,changes:Change[]=[];
+        let problems:string[],result:ReturnType<typeof validateContent>|null=null,changes:Change[]=[],held:Held[]=[];
         if(!parsed)problems=['JSON 객체 하나만 출력해야 합니다.'];
         else if(plan.current){
           const applied=applyEdits(plan.current,parsed);
           if(applied.merged){result=validateContent(k,applied.merged);problems=result.problems;}else problems=applied.problems;
           if(result&&!problems.length){
-            changes=changeEntries(plan.current,result.content);
-            if(!changes.length)problems=['편집을 적용해도 바뀐 값이 없습니다. 수정 지시에 맞게 실제로 값을 바꾸세요.'];
+            // 지시에 없는 가격·배송·날짜 등의 변경은 원래 값으로 두고 보류 목록에 남긴다.
+            const guarded=holdUnasked(k,plan.current,result.content,plan.instruction??'');
+            const kept=validateContent(k,guarded.content);
+            if(kept.problems.length)problems=['수정 지시에 없는 상품·분류를 빼거나 바꾸지 마세요. '+kept.problems[0]];
+            else{
+              result={...kept,fixes:[...result.fixes,...kept.fixes]};
+              held=labelHeld(kept.content,guarded.held);
+              changes=changeEntries(plan.current,kept.content);
+            }
+            if(!problems.length&&!changes.length&&!held.length)problems=['편집을 적용해도 바뀐 값이 없습니다. 수정 지시에 맞게 실제로 값을 바꾸세요.'];
           }
         }else{result=validateContent(k,parsed);problems=result.problems;}
         if(result&&!problems.length){
@@ -382,7 +409,7 @@ async function generate(actor:string,k:CreateKind,plan:Plan,order:PersonalAIProv
           // 걸린 항목은 수정 요청에 넣고, 마지막 회차까지 남으면 공개를 막지 않고 '확인 필요'로 표시한다.
           const review=await reviewWithJev(actor,plan.reviewBrief,result.content,signal);
           const findings=review&&'findings' in review?review.findings:[];
-          best={provider,content:result.content,fixes:result.fixes,rounds:round,review,changes};
+          best={provider,content:result.content,fixes:result.fixes,rounds:round,review,changes,held};
           if(!findings.length||round>2)return best;
           problems=findings.map(f=>f.problem);
         }else if(round>2&&best&&publishable(k,best.content))return {...best,rounds:round,fallback:true};
@@ -438,15 +465,25 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   if(!source)throw new MarketError('만드는 방법을 선택해 주세요.');
   // 고쳐 만들기: 종류와 처음 요청은 원본에서 가져온다(화면이 보낸 값은 쓰지 않는다). AI가 있어야 한다.
   if(input.revert!==undefined&&(input.parentId===undefined||input.parentId===null))throw new MarketError('되돌릴 판을 골라 주세요.');
-  if(input.parentId!==undefined&&input.parentId!==null&&input.revert===undefined){
+  if(input.apply!==undefined&&(input.parentId===undefined||input.parentId===null||input.revert!==undefined))throw new MarketError('적용할 변경을 다시 골라 주세요.');
+  if(input.parentId!==undefined&&input.parentId!==null&&input.revert===undefined&&input.apply===undefined){
     // 이미 끝난 고쳐 만들기 요청은 원본이 그 사이 지워졌어도 저장된 새 판을 돌려준다.
     const {rows:done}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,input.requestId),actor.id]);
     const same=done[0]?.data;
     if(same?.status==='ready'&&same.parentId===input.parentId&&typeof input.instruction==='string'&&same.instruction===input.instruction.trim())return view(input.requestId,same);
   }
   const base=input.parentId===undefined||input.parentId===null?null:await revisionBase(actor.id,input.parentId);
-  let k:CreateKind,brief:string,instruction='',revertPaths:string[]|null=null,previous:CreateContent|null=null;
-  if(base&&input.revert!==undefined){
+  let k:CreateKind,brief:string,instruction='',revertPaths:string[]|null=null,applyPaths:string[]|null=null,previous:CreateContent|null=null;
+  if(base&&input.apply!==undefined){
+    // 보류한 변경 적용: 화면은 위치만 보내고, 값은 이 판에 저장해 둔 것을 쓴다(AI 없음).
+    const paths=input.apply,known=(base.parent.held??[]).map(h=>h.path);
+    if(!Array.isArray(paths)||!paths.length||!paths.every(p=>typeof p==='string'&&known.includes(p))||new Set(paths).size!==paths.length)
+      throw new MarketError('적용할 변경을 다시 골라 주세요.');
+    applyPaths=paths as string[];
+    const labels=(base.parent.held??[]).filter(h=>paths.includes(h.path)).map(h=>h.label);
+    instruction=[...('보류한 변경 적용: '+labels.join(', '))].slice(0,500).join('');
+    k=base.parent.kind;brief=base.parent.brief;
+  }else if(base&&input.revert!==undefined){
     // 바뀐 점 되돌리기: AI 없이, 이 판의 바뀐 위치 중 고른 것만 바로 앞 판의 값으로 되돌린 새 판을 만든다.
     const paths=input.revert;
     const known=(base.parent.changePaths??[]).filter((p):p is string=>typeof p==='string');
@@ -478,7 +515,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   const running:Creation={ownerId:actor.id,kind:k,brief,title:base?base.parent.title+' 고치는 중':createKinds[k]+' 만드는 중',source:source==='auto'?'draft':source,status:'running',html:'',checks:[],rounds:0,error:'',
     token:null,expiresAt:null,imagePrompt:'',videoPrompt:'',createdAt:stamp,updatedAt:stamp,version:1,
     content:null,parentId:base?.parentId??null,instruction,changes:[],// 기존 요청과 지문이 같도록 되돌리기일 때만 항목을 더한다.
-    fingerprint:fingerprint(revertPaths?[k,brief,'revert',base?.parentId??null,instruction,revertPaths]:[k,brief,source,base?.parentId??null,instruction])};
+    fingerprint:fingerprint(applyPaths?[k,brief,'apply',base?.parentId??null,instruction,[...applyPaths].sort()]:revertPaths?[k,brief,'revert',base?.parentId??null,instruction,revertPaths]:[k,brief,source,base?.parentId??null,instruction])};
   const claimed=await claim(actor.id,id,running);
   if(!claimed.claimed)return view(id,claimed.existing);
   const key=docId(actor.id,id);
@@ -493,8 +530,17 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
     return view(id,rows[0].data);
   };
   try{
-    let made:Made|null=null,content:CreateContent,fixes:string[]=[],used:Source='draft',reverted:Change[]|null=null;
-    if(base&&revertPaths){
+    let made:Made|null=null,content:CreateContent,fixes:string[]=[],used:Source='draft',reverted:Change[]|null=null,held:Held[]=[];
+    if(base&&applyPaths){
+      const applied=applyHeld(base.parent.content!,base.parent.held??[],applyPaths);
+      if(!applied)throw new MarketError('이 판의 구성이 달라 보류한 변경을 적용할 수 없습니다.',409);
+      const result=validateContent(k,applied.content);
+      if(result.problems.length)throw new MarketError('적용한 내용이 검증을 통과하지 못했습니다: '+result.problems.slice(0,2).join(' '),422);
+      ({content,fixes}=result);
+      reverted=changeEntries(base.parent.content,content);
+      held=labelHeld(content,applied.rest);
+      used=base.parent.source;
+    }else if(base&&revertPaths){
       const applied=applyEdits(base.parent.content!,{edits:revertPaths.map(path=>({path,value:valueAt(previous!,path)}))});
       if(!applied.merged)throw new MarketError('바로 앞 판과 구성이 달라 이 변경은 되돌릴 수 없습니다.',409);
       const result=validateContent(k,applied.merged);
@@ -503,6 +549,9 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
       reverted=changeEntries(base.parent.content,content);
       // 글자 대비 자동 보정 등으로 결과가 이 판과 같아지면 새 판을 만들지 않는다.
       if(!reverted.length)throw new MarketError('되돌려도 글자 대비 보정 때문에 바뀌는 값이 없습니다. 관련된 색을 함께 되돌려 주세요.',409);
+      // 되돌리지 않은 자리의 보류 목록은 새 판에서도 적용할 수 있게 이어 둔다. 배열을 통째로 되돌리면 번호가 달라지므로 그 안의 것은 뺀다.
+      const undone=revertPaths;
+      held=labelHeld(content,(base.parent.held??[]).filter(h=>!undone.some(p=>h.path===p||h.path.startsWith(p+'[')||h.path.startsWith(p+'.')||p.startsWith(h.path+'[')||p.startsWith(h.path+'.'))&&valueAt(content,h.path)!==undefined));
       used=base.parent.source;
     }else if(source==='draft'){
       ({content,fixes}=validateContent(k,draftContent(k,brief)));
@@ -512,10 +561,10 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
       if(source!=='auto'&&!configured.includes(source))throw new MarketError('선택한 AI가 연결되어 있지 않습니다.',409);
       const order=source==='auto'?configured:[source,...configured.filter(p=>p!==source)];
       const plan:Plan=base
-        ?{first:reviseMessages(k,brief,base.parent.content!,instruction),reviewBrief:brief+'\n수정 지시: '+instruction,current:base.parent.content!}
+        ?{first:reviseMessages(k,brief,base.parent.content!,instruction),reviewBrief:brief+'\n수정 지시: '+instruction,current:base.parent.content!,instruction}
         :{first:createMessages(k,brief),reviewBrief:brief};
       made=await generate(actor.id,k,plan,order,signal);
-      ({content,fixes}=made);used=made.provider;
+      ({content,fixes,held}=made);used=made.provider;
     }
     const review=made?.review??null;
     const html=renderCreation(k,content);
@@ -532,7 +581,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
     return await finish({status:'ready',source:used,html,checks,rounds,error:'',title:title.brand??title.name??title.headline??title.title??createKinds[k],
       token:randomBytes(24).toString('base64url'),expiresAt:new Date(Date.now()+shareDays*86400_000).toISOString(),
       imagePrompt:(content as PosterContent).imagePrompt??'',videoPrompt:(content as MotionContent).videoPrompt??'',content,
-      changes:(made?.changes??reverted??[]).map(c=>c.label),changePaths:(made?.changes??reverted??[]).map(c=>c.path)});
+      changes:(made?.changes??reverted??[]).map(c=>c.label),changePaths:(made?.changes??reverted??[]).map(c=>c.path),held});
   }catch(error){
     const message=error instanceof MarketError?error.message:'만들지 못했습니다. 잠시 후 다시 시도해 주세요.';
     await finish({status:'failed',error:message}).catch(()=>undefined);
