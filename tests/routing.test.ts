@@ -45,16 +45,29 @@ test('undefined /api paths return JSON 404 for every method',async()=>{
  }
 });
 
-test('/api/health exposes only ok, commit and mode, never secrets',async()=>{
+test('/api/health reports ok, commit, mode and database state, never secrets, and caches the database check',async t=>{
  Object.assign(process.env,{SESSION_SECRET:'s'.repeat(40),SUPABASE_SERVICE_ROLE_KEY:'service-role-test-only',DATABASE_URL:'postgres://user:pw@db.invalid/x',VERCEL_GIT_COMMIT_SHA:'abcdef1234567890'});
+ const g=globalThis as typeof globalThis&{nhPool?:unknown;nhHealth?:unknown},previous=g.nhPool,logs:string[]=[];
+ t.mock.method(console,'error',(...args:unknown[])=>{logs.push(args.join(' '));});
+ let queries=0,query:()=>Promise<unknown>=async()=>({rows:[]});
+ g.nhPool={query:()=>{queries++;return query();}};
+ const read=async()=>{const res=await health();assert.equal(res.headers.get('cache-control'),'no-store');const text=await res.text();
+  for(const secret of ['s'.repeat(40),'service-role-test-only','user:pw','db.invalid'])assert.ok(!(text+logs.join('')).includes(secret));
+  return {status:res.status,body:JSON.parse(text)};};
  try{
-  const res=health(),text=JSON.stringify(await res.json());
-  assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
-  const body=JSON.parse(text);
-  assert.deepEqual(Object.keys(body).sort(),['commit','mode','ok']);
-  assert.equal(body.ok,true);assert.equal(body.commit,'abcdef1');
-  for(const secret of ['s'.repeat(40),'service-role-test-only','user:pw','db.invalid'])assert.ok(!text.includes(secret));
- }finally{restore();}
+  delete g.nhHealth;
+  const first=await read();await read();
+  assert.equal(first.status,200);
+  assert.deepEqual(first.body,{ok:true,commit:'abcdef1',mode:'preview',db:'ok'});
+  assert.equal(queries,1,'repeated public requests reuse one database check');
+  for(const failing of [async()=>{throw new Error('connect postgres://user:pw@db.invalid/x failed');},()=>new Promise(()=>{})]){
+   delete g.nhHealth;query=failing;
+   const down=await read();
+   assert.equal(down.status,503);assert.equal(down.body.ok,false);assert.equal(down.body.db,'error');
+  }
+  delete g.nhHealth;delete process.env.DATABASE_URL;
+  assert.deepEqual((await read()).body.db,'unconfigured');
+ }finally{delete g.nhHealth;g.nhPool=previous;restore();}
 });
 
 test('robots blocks private areas and sitemap is valid with and without products',async()=>{
