@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {evaluateRule, maskEmail, mergeInboxes, publicAccount, removeAccount, ruleEventKey, upsertAccount, type CalendarRule} from '../src/lib/personal-mail-accounts';
+import {evaluateRule, maskEmail, mergeInboxes, noticeKind, normalizedTitle, publicAccount, removeAccount, ruleEventKey, sameMailTopic, senderAddress, upsertAccount, type CalendarRule} from '../src/lib/personal-mail-accounts';
 
 test('여러 Gmail을 각각 연결하고 같은 Gmail 재동의는 기존 연동을 갱신한다', () => {
   let {registry} = upsertAccount({accounts: []}, {subject: 'sub-a', email: 'alpha@example.invalid'}, '2026-11-30T00:00:00Z');
@@ -160,4 +160,74 @@ test('자동 캘린더 규칙은 명시 오프셋을 지키고 잘못된 시각�
   // 같은 메일 재평가는 같은 이벤트 ID(재시도·동시 실행 중복 방지의 기반)를 낸다.
   const a = evaluateRule(rule, mail('2027-03-10T10:00Z'), now), b = evaluateRule(rule, mail('2027-03-10T10:00Z'), now);
   assert.equal(a.action === 'create' && b.action === 'create' && a.eventId === b.eventId, true);
+});
+
+test('보낸 사람은 표시 이름이 아니라 실제 주소 하나로만 판단한다', () => {
+  const ok: [string, string][] = [
+    ['pm@partner.invalid', 'pm@partner.invalid'], ['담당 <PM@Partner.invalid>', 'pm@partner.invalid'],
+    ['"담당 <pm@partner.invalid>" <attacker@evil.invalid>', 'attacker@evil.invalid'],
+    ['"a \\" <pm@partner.invalid>" <attacker@evil.invalid>', 'attacker@evil.invalid'],
+    ['담당 (<pm@partner.invalid>) <attacker@evil.invalid>', 'attacker@evil.invalid'],
+    ['담당 (a (b) \\) <pm@partner.invalid>) <attacker@evil.invalid> (끝)', 'attacker@evil.invalid'],
+    ['"Kim, Chulsoo" <pm@partner.invalid>', 'pm@partner.invalid'], ['pm@partner.invalid <pm@partner.invalid>', 'pm@partner.invalid'],
+    ['<pm@partner.invalid>', 'pm@partner.invalid'], ['pm@partner.invalid (담당)', 'pm@partner.invalid']];
+  for (const [from, address] of ok) assert.equal(senderAddress(from), address, from);
+  for (const from of ['a@evil.invalid, pm@partner.invalid', '담당 <pm@partner.invalid> <attacker@evil.invalid>', 'pm@partner.invalid <attacker@evil.invalid>',
+    '"담당 <pm@partner.invalid>', '담당 (<pm@partner.invalid>', '담당 <pm@partner.invalid', '팀: pm@partner.invalid;', '<attacker@evil.invalid> pm@partner.invalid',
+    '"pm"@partner.invalid', '<pm@evil.invalid@partner.invalid>', '<@evil.invalid:pm@partner.invalid>', '<pm@partner.invalid(x)>', 'x\\', '', '(보낸 사람 없음)', 'pm @partner.invalid']) {
+    assert.equal(senderAddress(from), null, from);
+  }
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const rule: CalendarRule = {enabled: true, activatedAt: '2026-11-29T00:00:00Z', ownerId: 'o', accountId: 'g1', calendarId: 'primary', senders: ['@partner.invalid'], timeZone: 'Asia/Seoul'};
+  const decide = (from: string) => evaluateRule(rule, {accountId: 'g1', ownerId: 'o', body: '2026-12-30 15:00', message: {id: 'm', from, subject: '미팅', date: '2026-11-29T10:00:00Z'}}, now);
+  assert.deepEqual(decide('"담당 <pm@partner.invalid>" <attacker@evil.invalid>'), {action: 'skip', reason: 'not-matched'});
+  assert.deepEqual(decide('pm@partner.invalid, attacker@evil.invalid'), {action: 'review', reason: 'sender-unclear'});
+  assert.deepEqual(decide('x@evil.invalid, attacker@evil.invalid'), {action: 'skip', reason: 'not-matched'});
+  assert.deepEqual(decide('attacker@evilpartner.invalid'), {action: 'skip', reason: 'not-matched'});
+  assert.equal(decide('담당 <pm@partner.invalid>').action, 'create');
+});
+
+test('자주 쓰는 한국어·영문 날짜 표기를 읽고, 확실하지 않으면 등록하지 않는다', () => {
+  const now = Date.parse('2026-12-22T00:00:00Z');
+  const rule: CalendarRule = {enabled: true, activatedAt: '2026-12-01T00:00:00Z', ownerId: 'o', accountId: 'g1', calendarId: 'primary', senders: ['@partner.invalid'],
+    timeZone: 'Asia/Seoul', exclude: ['취소', '연기', 'cancelled', 'canceled', 'postponed']};
+  const run = (body: string, subject = '미팅', date = '2026-12-22T00:00:00Z') => {
+    const d = evaluateRule(rule, {accountId: 'g1', ownerId: 'o', body, message: {id: 'm', from: 'pm@partner.invalid', subject, date}}, now);
+    return d.action === 'create' ? d.start.slice(0, 16) + '/' + (Date.parse(d.end) - Date.parse(d.start)) / 60_000 : d.action + ':' + d.reason;
+  };
+  const at = '2026-12-30T06:00/60';
+  for (const body of ['2026.12.30 15:00', '2026. 12. 30. 15:00', '2026/12/30 15:00', '12월 30일 오후 3시', '12월 30일(수) 15:00', '12월 30일 수요일 15:00', '2026년 12월 30일 15:00',
+    '2026-12-30(수) 오후 3:00', 'Dec 30, 2026 3:00 PM', 'December 30, 2026 at 3 PM', 'Wed, 30 Dec 2026 15:00', '30 December 2026, 3:00 p.m.', 'Dec 30 3:00 PM', '12월 30일 오후 3시 회의, 2026-12-30 15:00',
+    '12월 30일 오후 3시 반드시 참석', '접수일 2026-12-20, 행사 2026-12-30 15:00']) assert.equal(run(body), at, body);
+  const table: [string, string][] = [['12월 30일 오후 3시 반', '2026-12-30T06:30/60'], ['2026년 12월 30일 오후 3시 반에 시작', '2026-12-30T06:30/60'],
+    ['12월 30일 오후 3시~5시', '2026-12-30T06:00/120'], ['12월 30일 오후 3~5시', '2026-12-30T06:00/120'], ['12월 30일 오후 3시부터 5시 30분까지', '2026-12-30T06:00/150'],
+    ['12월 30일 오전 11시 - 오후 1시', '2026-12-30T02:00/120'], ['12월 30일 오전 11시~1시', '2026-12-30T02:00/120'], ['2026-12-30 15:00 ~ 2026-12-30 16:30', '2026-12-30T06:00/90'],
+    ['2026-12-30 15:00-15:30', '2026-12-30T06:00/30'], ['2026-12-30 23:00 ~ 2026-12-31 01:00', '2026-12-30T14:00/120'], ['Dec 30, 2026 3:00 - 5:00 PM', '2026-12-30T06:00/120'],
+    ['2026-12-30 15:00~16:00 UTC', '2026-12-30T15:00/60'], ['1월 5일 오전 10시', '2027-01-05T01:00/60'], ['12월 30일 0시 30분', '2026-12-29T15:30/60']];
+  for (const [body, expected] of table) assert.equal(run(body), expected, body);
+  for (const body of ['12월 30일 3시', '2026-12-30 3:00', '12월 30일(목) 15:00', '12월 15일 오후 3시', '8월 1일 오후 3시', '12월 30일 오후 11시~1시', '2026-12-30 22:00~02:00', '2026-12-30 ~ 2026-12-31 10:00',
+    '2026-12-30 10:00 → 11:00', '2026-12-30 10:00 → 2026-12-31 11:00', '12월 32일 15:00', '12월 30일 오후 15시', '2026-12-30 10:00, 12/31 11:00', '2026-12-30 10:00 ~ 2027-01-03 18:00', '2026.02.30 15:00',
+    '2026-12-30 15:00~25:00', '12월 30일 오후 3시30']) assert.equal(run(body), 'review:ambiguous', body);
+  for (const body of ['12월 30일 3시간 교육', '12/30/2026', '12월 30일 저녁 7시', '15:00 2026-12-30']) assert.equal(run(body), 'review:no-date', body);
+  for (const subject of ['Meeting Cancelled', 'CANCELED: sync', 'Postponed']) assert.equal(run('2026-12-30 15:00', subject), 'skip:excluded', subject);
+  assert.equal(run('2026-12-30 15:00 예약이 확정되었습니다. 취소/환불 규정: 전날까지'), 'review:cancel-policy');
+  assert.equal(run('2026-12-30 15:00 booking confirmed. Cancellation policy applies'), at);
+  assert.equal(run('2026-12-30 15:00 예약이 취소되었습니다. 취소 수수료 안내'), 'skip:excluded');
+  // 받은 날이 해를 넘기는 경우와 규칙 시간대의 날짜 경계.
+  assert.equal(run('12월 22일 오전 10시', '미팅', '2026-12-21T16:00:00Z'), '2026-12-22T01:00/60');
+});
+
+test('기존 일정과 같은 메일인지는 대화 또는 보낸 주소와 제목으로만 본다', () => {
+  assert.equal(noticeKind('미팅 시간 변경 안내'), 'changed');
+  assert.equal(noticeKind('미팅이 취소되었습니다'), 'cancelled');
+  assert.equal(noticeKind('확정되었습니다. 취소/환불 규정 안내'), null);
+  assert.equal(noticeKind('확정되었습니다. 변경 및 취소를 원하시면 연락 주세요'), null);
+  assert.equal(normalizedTitle('Re: [변경] 미팅 시간 안내'), '미팅');
+  assert.notEqual(normalizedTitle('예약 1'), normalizedTitle('예약 2'));
+  const base = {from: '담당 <pm@partner.invalid>', subject: '미팅 예약 확정', threadId: 't1'};
+  assert.equal(sameMailTopic(base, {from: 'x@other.invalid', subject: '무관', threadId: 't1'}, false), true);
+  assert.equal(sameMailTopic(base, {from: 'pm@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), true);
+  assert.equal(sameMailTopic(base, {from: 'other@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), false);
+  assert.equal(sameMailTopic({...base, subject: '예약 1'}, {from: 'pm@partner.invalid', subject: '예약 2', threadId: 't2'}, false), false);
+  assert.equal(sameMailTopic({...base, subject: '1월 5일 회의'}, {from: 'pm@partner.invalid', subject: '회의 1월 6일로 변경', threadId: 't2'}, true), true);
 });
