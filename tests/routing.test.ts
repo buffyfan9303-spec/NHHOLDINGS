@@ -95,6 +95,11 @@ test('only exact /one redirects to /dashboard (308) and /one assets stay static'
  for(const asset of ['app.js','app.css','fonts/pretendard.css'])await access(path.join('public/one',asset));
 });
 
+test('only the font subsets are cached as immutable; unversioned CSS and JS keep revalidating',async()=>{
+ const immutable=(await config.headers!()).filter(rule=>rule.headers.some(h=>h.value.includes('immutable')));
+ assert.deepEqual(immutable.map(rule=>rule.source),['/one/fonts/:file(.+\\.woff2)']);
+});
+
 test('origin gate: only the configured origins pass, missing/foreign/www are 403',()=>{
  Object.assign(process.env,{MARKET_ORIGIN:'https://shop.example.test',ALLOWED_ORIGINS:'https://extra.example.test',MARKET_MODE:'test'});delete process.env.VERCEL_URL;
  const req=(origin?:string)=>new NextRequest('https://shop.example.test/api/orders',{method:'POST',headers:origin?{origin}:{}});
