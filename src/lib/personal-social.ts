@@ -54,6 +54,7 @@ type Post = Owned & SocialDraft & Partial<CardMedia> & {
   error: string | null;
   publishedAt: string | null;
   projectId?: string;
+  copiedTo?: string | null;
 };
 type Store = ReturnType<typeof socialStore>;
 const flowLifetime = 600_000;
@@ -135,9 +136,9 @@ async function app(store: Store, provider: PersonalProvider): Promise<App | null
 
 function postView({id, data}: RecordOf<Post>) {
   const {accountId, provider, title, body, mediaUrl, videoId, madeForKids, synthetic, scheduledAt, status, version,
-    link, error, uncertain, publishedAt, cardId, cardSlide, cardTitle, altText, projectId} = data;
+    link, error, uncertain, publishedAt, cardId, cardSlide, cardTitle, altText, projectId, copiedTo} = data;
   return {id, accountId, provider, title, body, mediaUrl, videoId, madeForKids, synthetic, scheduledAt, status, version, link, error, uncertain, publishedAt,
-    cardId: cardId ?? null, cardSlide: cardSlide ?? null, cardTitle: cardTitle ?? null, altText: altText ?? null, projectId: projectId ?? null};
+    cardId: cardId ?? null, cardSlide: cardSlide ?? null, cardTitle: cardTitle ?? null, altText: altText ?? null, projectId: projectId ?? null, copiedTo: copiedTo ?? null};
 }
 
 const callback = (provider: PersonalProvider) => marketOrigin() + '/api/personal/social/' + provider;
@@ -373,6 +374,26 @@ export async function changePersonalSocial(actor: Actor, input: Record<string, u
       }
       return {ok: true};
     }
+    // 게시됐는지 알 수 없는 게시물은 사용자가 채널을 확인한 뒤 직접 정리한다. 어느 쪽도 게시하지 않는다.
+    if (input.action === 'mark-published' || input.action === 'copy-draft') {
+      const id = recordId(input.id);
+      const post = await store.get<Post>(kinds.post, id);
+      if (!post) throw noPost();
+      if (post.data.version !== versionOf(input.version) || post.data.status !== 'review' || post.data.uncertain !== true) {
+        throw new MarketError('게시 결과를 확인해야 하는 게시물에서만 사용할 수 있습니다. 새로고침 후 확인해 주세요.', 409);
+      }
+      const settled = {...post.data, uncertain: false, connectionId: null, claimUntil: null, container: '', containerChecks: 0};
+      if (input.action === 'mark-published') {
+        return {post: postView(await store.put<Post>(kinds.post, id, {...settled, status: 'published', error: null}, post.data.version))};
+      }
+      const copyId = randomUUID();
+      const {accountId, provider, title, body, mediaUrl, videoId, madeForKids, synthetic, cardId, cardSlide, cardTitle, altText, projectId} = post.data;
+      const card = cardId ? {cardId, cardSlide, cardTitle, altText} : {};
+      const source = await store.put<Post>(kinds.post, id, {...settled, status: 'cancelled', copiedTo: copyId, scheduledAt: null,
+        error: '게시되지 않은 것을 확인해 새 초안으로 복사했습니다.'}, post.data.version);
+      const copy = await store.put(kinds.post, copyId, newPost(actor, {accountId, provider, title, body, mediaUrl, videoId, madeForKids, synthetic, ...card}, projectId));
+      return {post: postView(copy), source: postView(source)};
+    }
     if (input.action !== 'save' && input.action !== 'schedule' && input.action !== 'cancel') {
       throw new MarketError('SNS 작업을 확인해 주세요.');
     }
@@ -381,7 +402,7 @@ export async function changePersonalSocial(actor: Actor, input: Record<string, u
     const existing = creating ? null : await store.get<Post>(kinds.post, id);
     if (!existing && !creating) throw noPost();
     const previous = existing?.data;
-    if (previous && (previous.version !== versionOf(input.version) || previous.uncertain || ['publishing', 'published'].includes(previous.status))) {
+    if (previous && (previous.version !== versionOf(input.version) || previous.uncertain || previous.copiedTo || ['publishing', 'published'].includes(previous.status))) {
       throw new MarketError('변경할 수 없는 게시 상태입니다. 새로고침 후 확인해 주세요.', 409);
     }
     let data: Post;
@@ -424,6 +445,7 @@ function review(post: Post, uncertain: boolean, error: string): Post {
 
 const interrupted = '게시 응답이 중단되었습니다. 채널에서 실제 게시 여부를 확인해 주세요.';
 
+// failed는 이번 실행에서 게시하지 못했거나 결과를 확인하지 못한 건수다.
 export async function runPersonalSocial() {
   const start = Date.now();
   const now = new Date(start).toISOString();
@@ -435,7 +457,7 @@ export async function runPersonalSocial() {
      ORDER BY data->>'scheduledAt',id LIMIT 12`,
     [now, new Date(start - 90_000).toISOString()],
   );
-  const result = {checked: 0, published: 0, review: 0};
+  const result = {checked: 0, published: 0, review: 0, failed: 0};
   for (const row of rows) {
     if (Date.now() - start > 45_000) break;
     const actor = {id: row.data.ownerId, email: row.data.ownerEmail};
@@ -450,12 +472,12 @@ export async function runPersonalSocial() {
       result.checked++;
       if (post.status === 'publishing') {
         await store.put(kinds.post, id, review(post, true, interrupted), post.version);
-        result.review++;
+        result.review++; result.failed++;
         return null;
       }
       if (!(await workerAllowed(db, actor))) {
         await store.put(kinds.post, id, review(post, false, '개인 비서 사용 권한을 확인해 주세요.'), post.version);
-        result.review++;
+        result.review++; result.failed++;
         return null;
       }
       let account: RecordOf<Account>;
@@ -463,12 +485,12 @@ export async function runPersonalSocial() {
       catch (error) {
         if (!(error instanceof MarketError)) throw error;
         await store.put(kinds.post, id, review(post, false, error.message), post.version);
-        result.review++;
+        result.review++; result.failed++;
         return null;
       }
       if (account.data.connectionId !== post.connectionId) {
         await store.put(kinds.post, id, review(post, false, 'SNS 연결이 변경되었습니다. 다시 승인해 주세요.'), post.version);
-        result.review++;
+        result.review++; result.failed++;
         return null;
       }
       const busy = (await store.list<Post>(kinds.post)).some(({data}) =>
@@ -533,7 +555,7 @@ export async function runPersonalSocial() {
     } catch (error) {
       const message = sending ? interrupted : error instanceof MarketError ? error.message : 'SNS 연결과 원본 게시 상태를 확인해 주세요.';
       await store.put(kinds.post, id, review(post, sending, message), post.version);
-      result.review++;
+      result.review++; result.failed++;
     }
   }
   return result;

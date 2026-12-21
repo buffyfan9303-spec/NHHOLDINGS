@@ -11,7 +11,7 @@ type MailDraft = {to: string; subject: string; body: string};
 type MailItem = MailDraft & {
   id: string; ownerId: string; ownerEmail:string; version: number; status: MailStatus; createdAt: string; updatedAt: string;
   scheduledAt: string | null; connectionId: string | null; retryable?: boolean; sentAt?: string | null; reason?: string | null; messageId?: string | null;
-  projectId?: string;
+  projectId?: string; copiedTo?: string | null;
 };
 
 const documentScope = "workspace='live' AND kind='personal-mail-item'";
@@ -78,6 +78,22 @@ async function changeItem(previous:MailItem, patch:Partial<MailItem>){
   return saved.rowCount===1?next:null;
 }
 
+// 원본 정리와 새 초안 만들기를 한 문장으로 처리해 두 번 눌러도 초안은 하나만 생긴다.
+async function copyDraft(previous:MailItem){
+  const now=iso(),id=randomUUID(),{to,subject,body,ownerId,ownerEmail,projectId}=previous;
+  const draft:MailItem={to,subject,body,...(projectId?{projectId}:{}),id,ownerId,ownerEmail,status:'draft',version:1,createdAt:now,updatedAt:now,scheduledAt:null,connectionId:null};
+  const original:MailItem={...previous,status:'cancelled',retryable:false,scheduledAt:null,connectionId:null,copiedTo:id,
+    reason:'발송되지 않은 것을 확인해 새 초안으로 복사했습니다.',version:previous.version+1,updatedAt:now};
+  const db=pool();
+  const saved=await db.query(
+    "WITH closed AS (UPDATE nh_documents SET data=$3::jsonb,updated=clock_timestamp() WHERE "+ownScope+" AND data->>'version'=$4 RETURNING id) "+
+    "INSERT INTO nh_documents(workspace,kind,id,data) SELECT 'live','personal-mail-item',$5::text,$6::jsonb FROM closed RETURNING id",
+    [ownerId+':'+previous.id,ownerId,JSON.stringify(original),String(previous.version),ownerId+':'+id,JSON.stringify(draft)],
+  );
+  if(!saved.rows.length)throw changed();
+  return draft;
+}
+
 export async function editPersonalMail(actor:string,input:Record<string,unknown>,ownerEmail:string){
   const action=input.action;
   if(action==='draft'&&!input.id){
@@ -89,14 +105,23 @@ export async function editPersonalMail(actor:string,input:Record<string,unknown>
       [actor+':'+id,JSON.stringify(item)]);
     return visibleItem(item);
   }
-  if(action!=='draft'&&action!=='schedule'&&action!=='cancel')throw new MarketError('메일 작업을 확인해 주세요.');
+  if(action!=='draft'&&action!=='schedule'&&action!=='cancel'&&action!=='mark-sent'&&action!=='copy-draft')throw new MarketError('메일 작업을 확인해 주세요.');
   const previous=await getItem(actor,itemID(input.id));
   if(previous.version!==input.version)throw changed();
+  // 새 초안으로 복사해 정리한 원본은 다시 보낼 수 없다. 같은 메일이 두 번 나가지 않게 한다.
+  if(previous.copiedTo)throw new MarketError('새 초안으로 복사한 메일입니다. 새 초안에서 이어서 작업해 주세요.',409);
+  // 결과를 알 수 없는 발송은 사용자가 보낸편지함을 확인한 뒤 직접 정리한다. 어느 쪽도 메일을 보내지 않는다.
+  if((action==='mark-sent'||action==='copy-draft')&&!(previous.status==='review'&&previous.retryable!==true)){
+    throw new MarketError('발송 결과를 확인해야 하는 메일에서만 사용할 수 있습니다.',409);
+  }
+  if(action==='copy-draft')return visibleItem(await copyDraft(previous));
   let patch:Partial<MailItem>;
   if(action==='draft'){
     if(!['draft','cancelled'].includes(previous.status))throw new MarketError('발송을 준비 중이거나 결과가 있는 메일은 복사해 새 초안으로 작성해 주세요.',409);
     const project=await linkedProject(actor,input.projectId);
     patch={...mailDraft(input),status:'draft',reason:null,scheduledAt:null,connectionId:null,...(project===undefined?{}:{projectId:project??undefined})};
+  }else if(action==='mark-sent'){
+    patch={status:'sent',retryable:false,sentAt:null,connectionId:null,reason:'보낸편지함에서 확인해 발송됨으로 표시했습니다.'};
   }else if(action==='schedule'){
     if(!['draft','cancelled'].includes(previous.status)&&!(previous.status==='review'&&previous.retryable===true))throw new MarketError('현재 상태에서 예약할 수 없습니다.',409);
     if(input.approved!==true)throw new MarketError('받는 주소, 제목, 본문과 발송 시각을 확인해 주세요.');
@@ -138,45 +163,85 @@ type SenderOptions = {
   canRun?: (actor:string,email:string)=>Promise<boolean>;
   token?: (actor:string,id:string)=>Promise<string>;
   request?: typeof fetch;
+  budgetMs?: number;
 };
 
-export async function runPersonalMail({canRun=canRunPersonalAutomation,token=mailAccessToken,request=fetch}:SenderOptions={}){
-  const db=pool();
+// 이보다 늦은 예약은 상황이 달라졌을 수 있어 보내지 않고 다시 승인받는다.
+const lateLimit=2*60*60_000;
+// Gmail이 요청을 받지 않았다고 분명히 답한 경우. 메일이 나가지 않았으므로 다시 승인해 예약할 수 있다.
+const refusals:Record<number,string>={
+  400:'Gmail이 메일을 받지 않아 발송하지 않았습니다. 받는 주소와 내용을 확인한 뒤 다시 승인해 주세요.',
+  401:'Gmail 연결이 만료되어 발송하지 않았습니다. 다시 연결한 뒤 승인해 주세요.',
+  403:'Gmail이 발송을 허용하지 않아 보내지 않았습니다. 연결 권한과 발송 한도를 확인한 뒤 다시 승인해 주세요.',
+  429:'Gmail 발송 한도를 넘어 보내지 않았습니다. 잠시 뒤 다시 승인해 주세요.',
+};
+
+type SendTools = Required<Pick<SenderOptions,'canRun'|'token'|'request'>>;
+type SendResult = {status:'sent';messageId:string}|{status:'review';retryable:boolean;reason:string};
+async function transmit(item:MailItem,{canRun,token,request}:SendTools):Promise<SendResult>{
+  let submitted=false;
+  try{
+    if(!item.connectionId||!await canRun(item.ownerId,item.ownerEmail))throw new Error('Access unavailable');
+    const access=await token(item.ownerId,item.connectionId);
+    if(!await canRun(item.ownerId,item.ownerEmail))throw new Error('Access unavailable');
+    submitted=true;
+    const response=await request('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',{
+      method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+      body:JSON.stringify({raw:gmailRaw(item)}),signal:AbortSignal.timeout(12_000),redirect:'error',
+    });
+    if(Object.hasOwn(refusals,response.status))return {status:'review',retryable:true,reason:refusals[response.status]};
+    if(!response.ok)throw new Error('Gmail send unconfirmed');
+    const result=await response.json();
+    if(typeof result.id!=='string'||!result.id)throw new Error('Gmail result unconfirmed');
+    return {status:'sent',messageId:result.id.slice(0,160)};
+  }catch{
+    return {status:'review',retryable:!submitted,reason:submitted?'Gmail의 보낸편지함에서 발송 여부를 확인하세요.':'계정 승인 또는 Gmail 연결을 다시 확인하세요.'};
+  }
+}
+
+// failed는 이번 실행에서 발송하지 못했거나 결과를 확인하지 못한 건수, late는 너무 늦어 다시 승인받기로 한 건수, pending은 시간이 다 되어 남긴 건수다.
+export async function runPersonalMail({canRun=canRunPersonalAutomation,token=mailAccessToken,request=fetch,budgetMs=60_000}:SenderOptions={}){
+  const db=pool(),started=Date.now(),deadline=started+budgetMs;
+  const result={checked:0,sent:0,review:0,failed:0,late:0,pending:0};
   const overdue=await db.query<{data:MailItem}>(
     "SELECT data FROM nh_documents WHERE "+documentScope+" AND data->>'status'='sending' AND data->>'updatedAt'<$1 ORDER BY updated LIMIT 12",
-    [new Date(Date.now()-15*60_000).toISOString()],
+    [new Date(started-15*60_000).toISOString()],
   );
-  let review=0;
   for(const {data:item} of overdue.rows){
-    if(await changeItem(item,{status:'review',retryable:false,reason:'이전 발송 결과를 확인하세요.'}))review++;
+    if(await changeItem(item,{status:'review',retryable:false,reason:'이전 발송 결과를 확인하세요.'})){result.review++;result.failed++;}
   }
-  const due=await db.query<{data:MailItem}>(
-    "SELECT data FROM nh_documents WHERE "+documentScope+" AND data->>'status'='scheduled' AND data->>'scheduledAt'<=$1 ORDER BY data->>'scheduledAt',id LIMIT 4",
-    [iso()],
-  );
-  let checked=0, sent=0;
-  for(const {data:item} of due.rows){
-    const claim=await changeItem(item,{status:'sending'});
-    if(!claim)continue;
-    checked++;
-    let submitted=false;
-    try{
-      if(!claim.connectionId||!await canRun(claim.ownerId,claim.ownerEmail))throw new Error('Access unavailable');
-      const access=await token(claim.ownerId,claim.connectionId);
-      if(!await canRun(claim.ownerId,claim.ownerEmail))throw new Error('Access unavailable');
-      submitted=true;
-      const response=await request('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',{
-        method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
-        body:JSON.stringify({raw:gmailRaw(claim)}),signal:AbortSignal.timeout(12_000),redirect:'error',
-      });
-      if(!response.ok)throw new Error('Gmail send rejected');
-      const result=await response.json();
-      if(typeof result.id!=='string'||!result.id)throw new Error('Gmail result unconfirmed');
-      if(await changeItem(claim,{status:'sent',sentAt:iso(),messageId:result.id.slice(0,160),reason:null}))sent++;
-    }catch{
-      const reason=submitted?'Gmail의 보낸편지함에서 발송 여부를 확인하세요.':'계정 승인 또는 Gmail 연결을 다시 확인하세요.';
-      if(await changeItem(claim,{status:'review',retryable:!submitted,reason}))review++;
+  for(;;){
+    // 사용자마다 가장 이른 예약을 한 통씩 돌아가며 처리해 한 사용자의 많은 예약이 다른 사용자를 막지 않는다.
+    const due=await db.query<{data:MailItem;total:string|number}>(
+      "SELECT data,count(*) OVER () AS total FROM nh_documents WHERE "+documentScope+" AND data->>'status'='scheduled' AND data->>'scheduledAt'<=$1 "+
+      "ORDER BY row_number() OVER (PARTITION BY data->>'ownerId' ORDER BY data->>'scheduledAt',id),data->>'scheduledAt',id LIMIT 12",
+      [iso()],
+    );
+    let moved=0;
+    for(const [index,{data:item,total}] of due.rows.entries()){
+      if(Date.now()>=deadline){result.pending=Number(total)-index;return result;}
+      try{
+        if(!(Date.now()-Date.parse(item.scheduledAt??'')<lateLimit)){
+          if(await changeItem(item,{status:'review',retryable:true,reason:'예약 시각보다 2시간 넘게 늦어져 발송하지 않았습니다. 내용을 확인하고 다시 승인해 주세요.'})){moved++;result.review++;result.late++;}
+          continue;
+        }
+        const claim=await changeItem(item,{status:'sending'});
+        if(!claim)continue;
+        moved++;
+        result.checked++;
+        const outcome=await transmit(claim,{canRun,token,request});
+        if(outcome.status==='sent'){
+          if(await changeItem(claim,{...outcome,sentAt:iso(),reason:null}))result.sent++;
+        }else{
+          result.failed++;
+          if(await changeItem(claim,outcome))result.review++;
+        }
+      }catch{
+        // 저장하지 못한 건은 ‘발송 중’으로 남아 15분 뒤 결과 확인으로 바뀐다. 다시 보내지 않는다.
+        result.failed++;
+      }
     }
+    // 더 없거나, 다른 실행이 모두 가져갔으면 끝낸다.
+    if(!moved)return result;
   }
-  return {checked,sent,review};
 }

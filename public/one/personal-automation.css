@@ -124,6 +124,9 @@
 .auto-fields label :is(input,select,textarea):not([type="checkbox"]) {
   margin-top:4px;
 }
+[data-auto-filter] select {
+  min-height:44px;
+}
 .auto-fields input:is([type="date"],[type="time"]) {
   box-sizing:border-box;
   max-width:100%;

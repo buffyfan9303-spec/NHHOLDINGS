@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {pool} from '@/server/postgres.cjs';
 import {canRunPersonalAutomation} from '@/lib/personal-automation-access';
+import {linkedCalendarItems} from '@/lib/personal-connectors';
 import {equal,hash} from '@/lib/security';
 
 // Read-only iCalendar feed of one owner's personal schedule items.
@@ -18,7 +19,7 @@ export const FEED_PAST_DAYS=30,FEED_FUTURE_DAYS=365,MAX_EVENTS=500,MAX_TITLE=200
 const DAY=86400_000;
 const kst=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'});
 
-type Row={id:string;title:string;dueOn:string;dueTime:string|null;updatedAt:string};
+type Row={id:string;title:string;dueOn:string;dueTime:string|null;updatedAt:string;minutes?:number};
 
 export async function feedStatus(owner:string) {
   const {rows}=await pool().query<{active:boolean;createdAt:string}>(
@@ -73,7 +74,7 @@ export function renderCalendar(rows:Row[]) {
     lines.push('BEGIN:VEVENT','UID:'+hash('nuri-one-feed:'+row.id).slice(0,40)+'@nhholdings.xyz','DTSTAMP:'+stamp(sealed));
     if(row.dueTime){
       const start=Date.parse(row.dueOn+'T'+row.dueTime+':00+09:00');
-      lines.push('DTSTART:'+stamp(start),'DTEND:'+stamp(start+30*60000));
+      lines.push('DTSTART:'+stamp(start),'DTEND:'+stamp(start+(row.minutes??30)*60000));
     } else {
       const end=kst.format(Date.parse(row.dueOn+'T12:00:00+09:00')+DAY);
       lines.push('DTSTART;VALUE=DATE:'+dateOnly(row.dueOn),'DTEND;VALUE=DATE:'+dateOnly(end));
@@ -109,5 +110,11 @@ export async function feedForAuthorization(header:string|null):Promise<string|nu
   const events=await pool().query<Row>(
     "SELECT id, left(data->>'title',"+MAX_TITLE+") AS title, data->>'dueOn' AS \"dueOn\", NULLIF(data->>'dueTime','') AS \"dueTime\", COALESCE(data->>'updatedAt','') AS \"updatedAt\" FROM nh_documents WHERE workspace='live' AND kind='personal-item' AND data->>'ownerId'=$1 AND id LIKE $1||':%' AND data->>'kind'='schedule' AND data->>'dueOn' ~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}$' AND data->>'dueOn'>=$2 AND data->>'dueOn'<=$3 ORDER BY data->>'dueOn', id LIMIT "+MAX_EVENTS,
     [feed.ownerId,from,until]);
-  return renderCalendar(events.rows);
+  // 항목에는 시작 시각만 있다. 캘린더에 등록한 일정은 승인 기록의 실제 길이를 쓰고, 길이를 모르는 항목만 30분으로 둔다.
+  const links=events.rows.some(row=>row.dueTime)?await linkedCalendarItems(feed.ownerId,from):[];
+  const lengths=new Map(links.map(link=>[feed.ownerId+':'+link.itemId,(Date.parse(link.end)-Date.parse(link.start))/60000]));
+  return renderCalendar(events.rows.map(row=>{
+    const minutes=lengths.get(row.id);
+    return minutes&&minutes>0?{...row,minutes}:row;
+  }));
 }

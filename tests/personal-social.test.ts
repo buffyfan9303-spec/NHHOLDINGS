@@ -313,12 +313,25 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
     const lost = (await approve('owner',await drafts('owner','lost response'))).post;
     await due('owner',lost.id);
     lostPublish = true;
-    assert.equal((await runPersonalSocial()).review,1);
+    const lostRun = await runPersonalSocial();
+    assert.deepEqual([lostRun.review,lostRun.failed],[1,1]);
     const uncertain = (await state('owner')).posts.find((p: {id:string})=>p.id===lost.id);
     assert.equal(uncertain.status,'review');
     assert.equal(uncertain.uncertain,true);
     await api('owner',{action:'schedule',id:uncertain.id,version:uncertain.version,approved:true,scheduledAt:new Date(Date.now()+20_000).toISOString()},409);
     assert.equal((await runPersonalSocial()).published,0);
+    assert.equal(remote.filter(r=>/\/threads_publish$/.test(r.path)).length,2);
+
+    // 채널에서 확인한 뒤 직접 정리한다. 어느 쪽도 게시 요청을 보내지 않는다.
+    await api('friend',{action:'copy-draft',id:uncertain.id,version:uncertain.version},403);
+    const copied = await api('owner',{action:'copy-draft',id:uncertain.id,version:uncertain.version});
+    assert.deepEqual([copied.post.status,copied.post.title,copied.post.body],['draft',uncertain.title,uncertain.body]);
+    assert.deepEqual([copied.source.status,copied.source.copiedTo],['cancelled',copied.post.id]);
+    await api('owner',{action:'copy-draft',id:uncertain.id,version:uncertain.version},409);
+    await api('owner',{action:'schedule',id:uncertain.id,version:copied.source.version,approved:true,scheduledAt:new Date(Date.now()+20_000).toISOString()},409);
+    await database.query("UPDATE nh_documents SET data=data||'{\"status\":\"review\",\"uncertain\":true}'::jsonb WHERE id=$1",[accounts.owner.id+':'+copied.post.id]);
+    assert.equal((await api('owner',{action:'mark-published',id:copied.post.id,version:copied.post.version})).post.status,'published');
+    await api('owner',{action:'mark-published',id:copied.post.id,version:copied.post.version+1},409);
     assert.equal(remote.filter(r=>/\/threads_publish$/.test(r.path)).length,2);
 
     const paused = (await approve('owner',await drafts('owner','paused approval'))).post;

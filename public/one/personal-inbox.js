@@ -18,6 +18,10 @@
   // 서버 계정 상태: active(연결됨) · expired(토큰 만료·갱신 실패) · revoked(권한 철회). 그 밖의 값은 '상태 미확인'.
   const statusText={active:'연결됨',expired:'다시 연결 필요',revoked:'권한이 철회됨'};
   const errorText={expired:'다시 연결이 필요합니다.',permission:'메일 읽기 권한이 없습니다. 다시 연결해 주세요.',unreachable:'Gmail에 연결하지 못했습니다. 잠시 뒤 다시 조회해 주세요.'};
+  // 자동 등록하지 않은 이유(서버 reason). 모르는 값이면 이유 줄을 비운다.
+  const reviewText={ambiguous:'날짜나 시각이 분명하지 않습니다.','no-date':'날짜와 시각을 찾지 못했습니다.','invalid-rule':'자동 등록 조건을 확인해 주세요.',excluded:'취소되거나 미뤄진 일정입니다.',
+    'cancel-policy':'취소·환불 안내가 있어 확인이 필요합니다.','sender-unclear':'보낸 사람 주소가 분명하지 않습니다.',changed:'이미 등록한 일정이 바뀐 것 같습니다. 캘린더에서 직접 고쳐 주세요.',
+    cancelled:'이미 등록한 일정이 취소된 것 같습니다. 캘린더에서 직접 지워 주세요.',unreadable:'메일을 읽지 못했습니다. 원본을 확인해 주세요.'};
   let view=null;
 
   const current=v=>v&&view===v&&v.root.isConnected&&window.NuriPersonalAccount===v.owner;
@@ -137,7 +141,13 @@
   function reviews(v) {
     const rows=(Array.isArray(v.reviews)?v.reviews:[]).filter(row=>row&&row.accountId===v.ruleAccount).slice(0,5);
     if(!rows.length)return '';
-    return '<div class="inbox-reviews"><h4>확인이 필요해 등록하지 않은 메일</h4><ul>'+rows.map(row=>'<li><b>'+escape(row.subject||'(제목 없음)')+'</b><small>'+escape(row.from||'')+'</small></li>').join('')+'</ul></div>';
+    return '<div class="inbox-reviews"><h4>확인이 필요해 등록하지 않은 메일</h4><ul>'+rows.map(row=>{
+      const reason=Object.hasOwn(reviewText,row.reason)?reviewText[row.reason]:'',link=safeLink(row.link),start=Date.parse(row.existing?.start);
+      const existing=row.existing?.title?'기존 일정: '+row.existing.title+(Number.isFinite(start)?' · '+formatter.format(start):''):'';
+      return '<li><b>'+escape(row.subject||'(제목 없음)')+'</b><small>'+escape(row.from||'')+'</small>'+
+        (reason?'<small>'+escape(reason)+'</small>':'')+(existing?'<small>'+escape(existing)+'</small>':'')+
+        (link?'<a class="personal-link" href="'+escape(link)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="'+escape((row.subject||'메일')+' 원본 메일 확인')+'">원본 메일</a>':'')+'</li>';
+    }).join('')+'</ul></div>';
   }
 
   function paintRule(v) {
@@ -150,7 +160,7 @@
     const blocked=!v.calendarConnected;
     pane.innerHTML=`<form class="personal-form inbox-rule-form" data-inbox-rule-form>
       <p class="inbox-rule-state" data-on="${rule.enabled===true}">${rule.enabled?'켜짐 — 조건에 맞는 메일을 서버가 확인합니다.':'꺼짐 — 자동 등록하지 않습니다.'}</p>
-      ${blocked?'<p class="inbox-callout">Google 캘린더가 연결되어 있지 않아 켤 수 없습니다. <a class="personal-link" href="#connector-workflow">서비스 연결 작업</a>에서 Google 캘린더를 먼저 연결하세요.</p>':''}
+      ${blocked?'<p class="inbox-callout">'+(v.calendarExpired?'Google 캘린더 연결이 만료되어 자동 등록을 멈췄습니다. ':'Google 캘린더가 연결되어 있지 않아 켤 수 없습니다. ')+'<a class="personal-link" href="#connector-workflow">서비스 연결 작업</a>에서 Google 캘린더를 '+(v.calendarExpired?'다시':'먼저')+' 연결하세요.</p>':''}
       <label>계정<select name="accountId">${v.accounts.map(account=>option(account.id,accountName(account),v.ruleAccount)).join('')}</select></label>
       <label>허용할 보낸 사람<input name="sender" type="text" inputmode="email" autocomplete="off" maxlength="320" placeholder="예: team@example.com, @example.com" value="${escape(rule.sender||'')}"></label>
       <label>Gmail 라벨 ID (선택)<input name="labelId" type="text" autocomplete="off" maxlength="200" placeholder="예: Label_123" value="${escape(rule.labelId||'')}"></label>
@@ -191,6 +201,7 @@
     if(typeof result.configured==='boolean')v.configured=result.configured;
     if(Array.isArray(result.reviews))v.reviews=result.reviews;
     if(typeof result.calendarConnected==='boolean')v.calendarConnected=result.calendarConnected;
+    if(typeof result.calendarExpired==='boolean')v.calendarExpired=result.calendarExpired;
     if(v.filter&&!accountOf(v,v.filter))v.filter='';
   }
 

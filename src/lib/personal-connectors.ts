@@ -252,7 +252,7 @@ async function listInbox(token:string) {
   return Promise.all((data.messages??[]).slice(0,10).map(row=>gmailMessage(token,row.id,label)));
 }
 
-function stableId(key:string) {
+export function stableId(key:string) {
   const value=hash(key).slice(0,32);
   return value.slice(0,8)+'-'+value.slice(8,12)+'-5'+value.slice(13,16)+'-a'+value.slice(17,20)+'-'+value.slice(20,32);
 }
