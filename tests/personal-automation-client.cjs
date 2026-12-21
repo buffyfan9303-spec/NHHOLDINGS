@@ -106,6 +106,13 @@ async function scenario(page) {
   const item=rows.find(row=>row.id===body.id);
   assert.equal(item.version,body.version);
   item.version++;
+  if(body.action==='mark-published'||body.action==='mark-sent')Object.assign(item,{status:kind==='social'?'published':'sent',uncertain:false});
+  if(body.action==='copy-draft'){
+   const copy={...item,id:'copy-of-'+item.id,status:'draft',version:1,uncertain:false};
+   Object.assign(item,{status:'cancelled',uncertain:false,copiedTo:copy.id,reason:null,error:null});
+   rows.unshift(copy);
+   return reply(kind==='social'?{post:copy,source:item}:mailState());
+  }
   if(body.action==='schedule'){
    assert.equal(body.approved,true);
    item.scheduledAt=kind==='social'?body.scheduledAt:body.at;
@@ -165,7 +172,26 @@ async function scenario(page) {
  assert.equal(await dialog.locator('code').innerText(),source+'/api/personal/social/instagram');
  await button(dialog,'닫기').click();
  assert.equal(await social.locator('.auto-row').filter({hasText:'재승인할 게시물'}).getByRole('button',{name:'원고 승인 및 예약'}).count(),1);
- assert.equal(await social.locator('.auto-row').filter({hasText:'확인 필요한 게시물'}).getByRole('button').count(),0);
+ const doubtful=social.locator('[data-auto-item="uncertain"]');
+ assert.deepEqual(await doubtful.getByRole('button').allInnerTexts(),['게시됨으로 표시','게시 안 됨, 새 초안으로 복사'],'결과 불명은 재승인 없이 직접 정리만 한다');
+ assert((await social.locator('[data-auto-account-filter]').boundingBox()).height>=44);
+ for(const control of await doubtful.getByRole('button').all()){
+  const box=await control.boundingBox();
+  assert(box.height>=40&&box.x>=0&&box.x+box.width<=page.viewportSize().width,JSON.stringify(box));
+ }
+ const originals=structuredClone(posts);
+ await button(doubtful,'게시 안 됨, 새 초안으로 복사').click();
+ await expectText(social,'새 초안으로 복사했습니다. 내용을 확인하고 다시 승인해 주세요.');
+ assert.deepEqual(action('social','copy-draft'),{action:'copy-draft',id:'uncertain',version:2});
+ assert.equal(await doubtful.getByRole('button').count(),0,'복사한 원본은 다시 보낼 수 없다');
+ assert.equal(await button(social.locator('[data-auto-item="copy-of-uncertain"]'),'편집').count(),1);
+ posts=structuredClone(originals);
+ await button(social,'다시 조회').click();
+ await button(doubtful,'게시됨으로 표시').click();
+ await expectText(doubtful,'게시 완료');
+ posts=originals;
+ await button(social,'다시 조회').click();
+ await expectText(doubtful,'확인 필요');
  await button(social,'새 초안').click();
  await dialog.getByLabel('제목').fill('가상 게시물 <img src=x>');
  await dialog.getByLabel('본문').fill('게시할 모의 본문');
@@ -277,6 +303,23 @@ async function scenario(page) {
  assert.equal(await gmail.locator('[name="clientSecret"]').count(),0);
  await button(gmail,'Google로 연결').click();
  await expectText(gmail,'처리 결과를 확인하지 못했습니다. 목록을 다시 조회해 주세요.');
+ {
+  const kept=mail,review=(id,retryable)=>({id,to:'reader@example.invalid',subject:'결과 불명 '+id,body:'본문',status:'review',version:4,retryable,reason:'Gmail의 보낸편지함에서 발송 여부를 확인하세요.'});
+  mail=[review('m-sent',false),review('m-copy',false),review('m-retry',true)];
+  await button(gmail,'다시 조회').click();
+  const line=id=>gmail.locator('[data-auto-item="'+id+'"]');
+  assert.equal(await line('m-retry').getByRole('button',{name:/표시|복사/}).count(),0,'다시 승인할 수 있는 실패에는 나오지 않는다');
+  await button(line('m-sent'),'발송됨으로 표시').click();
+  await expectText(line('m-sent'),'발송 완료');
+  assert.deepEqual(action('mail','mark-sent'),{action:'mark-sent',id:'m-sent',version:4});
+  await button(line('m-copy'),'발송 안 됨, 새 초안으로 복사').click();
+  await expectText(line('m-copy'),'새 초안으로 복사한 항목입니다.');
+  assert.equal(await line('m-copy').getByRole('button').count(),0);
+  assert.equal(await line('copy-of-m-copy').count(),1);
+  mail=kept;
+  await button(gmail,'다시 조회').click();
+  await line('m-sent').waitFor({state:'detached'});
+ }
  assert.equal(new URL(page.url()).origin,source,'rejects a forged OAuth destination');
  connection.connected=true;
  await button(gmail,'다시 조회').click();

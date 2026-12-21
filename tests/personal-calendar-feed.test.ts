@@ -6,6 +6,7 @@ const owner='11111111-1111-4111-8111-111111111111',email='owner@example.invalid'
 Object.assign(process.env,{MARKET_ORIGIN:origin,OPERATOR_USER_ID:owner,OPERATOR_EMAIL:email,DATABASE_URL:'postgres://mock-only'});
 
 import {basicPassword,feedRange,fold,renderCalendar,usable,FEED_PATH,FEED_USER,MAX_EVENTS} from '../src/lib/personal-calendar-feed';
+import {stableId} from '../src/lib/personal-connectors';
 import {GET as feedGet} from '../src/app/api/personal/calendar-subscription/feed/route';
 
 const row=(extra:Record<string,unknown>={})=>({id:'o:1',title:'x',dueOn:'2026-12-01',dueTime:null,updatedAt:'2026-11-01T00:00:00.000Z',...extra}) as Parameters<typeof renderCalendar>[0][number];
@@ -101,8 +102,9 @@ test('feed route: valid header credentials return the owner calendar, no-store, 
   (globalThis as {nhPool?:unknown}).nhPool={query:async(sql:string,params:unknown[])=>{
     seen.push(sql);
     if(sql.includes("passwordHash'=$1"))return {rows:[{ownerId:owner,email}]};
+    if(sql.includes("data->'receipt'"))return {rows:[{data:{id:'approval',ownerId:owner,state:'registered',receipt:{eventId:'evt1'},proposal:{taskId:'t',title:'회의',start:'2026-12-01T00:00:00.000Z',end:'2026-12-01T02:15:00.000Z'}}}]};
     assert.equal(params[0],owner);
-    return {rows:[{id:owner+':a',title:'회의, 준비; 끝',dueOn:'2026-12-01',dueTime:'09:00',updatedAt:'2026-11-01T00:00:00Z'}]};
+    return {rows:[{id:owner+':'+stableId('linked-calendar:evt1'),title:'등록한 일정',dueOn:'2026-12-01',dueTime:'09:00',updatedAt:'2026-11-01T00:00:00Z'},{id:owner+':a',title:'회의, 준비; 끝',dueOn:'2026-12-01',dueTime:'09:00',updatedAt:'2026-11-01T00:00:00Z'}]};
   }};
   const url=origin+FEED_PATH;
   assert.ok(!url.includes(secret));
@@ -112,5 +114,8 @@ test('feed route: valid header credentials return the owner calendar, no-store, 
   assert.equal(response.headers.get('cache-control'),'private, no-store, max-age=0');
   const body=await response.text();
   assert.ok(body.includes(String.raw`SUMMARY:회의\, 준비\; 끝`));
-  assert.equal(seen.length,2);
+  // 캘린더에 등록한 일정은 실제 길이, 길이를 모르는 항목은 30분.
+  assert.ok(body.includes('DTSTART:20261201T000000Z\r\nDTEND:20261201T021500Z'));
+  assert.ok(body.includes('DTSTART:20261201T000000Z\r\nDTEND:20261201T003000Z'));
+  assert.equal(seen.length,3);
 });

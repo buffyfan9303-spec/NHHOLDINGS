@@ -35,8 +35,10 @@
   const actionButton=(label,action,id='',primary=false)=>'<button type="button" class="btn'+(primary?' primary':'')+
     '" data-auto-action="'+action+'" data-id="'+escape(id)+'">'+label+'</button>';
   const current=view=>view.root.isConnected&&views.get(view.kind)===view&&window.NuriPersonalAccount===view.owner;
-  const editAllowed=(view,item)=>['draft','cancelled'].includes(item?.status)||
-    view.kind==='social'&&(item?.status==='scheduled'||item?.status==='review'&&item.uncertain===false);
+  const editAllowed=(view,item)=>!item?.copiedTo&&(['draft','cancelled'].includes(item?.status)||
+    view.kind==='social'&&(item?.status==='scheduled'||item?.status==='review'&&item.uncertain===false));
+  // 보냈는지 알 수 없는 항목. 사용자가 실제 결과를 확인한 뒤에만 정리할 수 있다.
+  const unconfirmed=(view,item)=>item?.status==='review'&&(view.kind==='mail'?item.retryable!==true:item.uncertain===true);
   const futureStamp=(day,time)=>{
     const value = day+'T'+time;
     if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value))throw Error('예약 날짜와 시간을 확인해 주세요.');
@@ -146,11 +148,13 @@
     pane.innerHTML=`<ul class="personal-list auto-list">${rows.map(item=>{
       const title=view.kind==='social'?item.title:item.subject;
       const channel=view.kind==='social'?connectionFor(view,item)?.label||providerNames[item.provider]:'받는 사람 '+(item.to||'');
-      const review=item.status==='review'?(item.uncertain?' 실제 채널에서 처리 결과를 먼저 확인해 주세요.':' 연결 상태와 원고를 확인해 주세요.'):'';
+      const review=item.status==='review'?(item.uncertain?' 실제 채널에서 처리 결과를 먼저 확인해 주세요.':' 연결 상태와 원고를 확인해 주세요.'):item.copiedTo?'새 초안으로 복사한 항목입니다.':'';
       const link=view.kind==='social'&&item.status==='published'?safeLink(item.link):'';
       const buttons=[editAllowed(view,item)?actionButton('편집','edit',item.id):'',
         approvalAvailable(view,item)?actionButton(item.status==='scheduled'?'예약 변경':item.status==='review'&&view.kind==='mail'?'다시 승인 및 예약':'원고 승인 및 예약','schedule',item.id):'',
         item.status==='scheduled'?actionButton('예약 취소','cancel',item.id):'',
+        unconfirmed(view,item)?actionButton(view.kind==='mail'?'발송됨으로 표시':'게시됨으로 표시','settle',item.id)+
+          actionButton(view.kind==='mail'?'발송 안 됨, 새 초안으로 복사':'게시 안 됨, 새 초안으로 복사','copy-draft',item.id):'',
       ].join('');
       return `<li class="personal-row auto-row" data-auto-item="${escape(item.id)}"><div class="personal-row-text">
         <div class="auto-row-heading"><strong>${escape(title)}</strong><span class="auto-state" data-state="${escape(item.status)}">${statusLabel(item.status)}</span></div>
@@ -524,7 +528,8 @@
       view.fields.replaceChildren();
       if(view.kind==='mail'&&Array.isArray(result.items))applyState(view,result);
       else if(view.kind==='social'&&result.post) {
-        view.data.items=[result.post,...view.data.items.filter(item=>item.id!==result.post.id)];
+        const changed=[result.post,...(result.source?[result.source]:[])];
+        view.data.items=[...changed,...view.data.items.filter(item=>!changed.some(row=>row.id===item.id))];
         paint(view);
       } else await load(view,notice);
       if(current(view)&&epoch===view.epoch) {
@@ -608,6 +613,11 @@
     if(action==='schedule'&&item&&approvalAvailable(view,item))return scheduleEditor(view,item);
     if(action==='configure')return setupEditor(view,id,view.kind==='mail'?view.data.connection.connected:view.data.accounts.some(p=>p.provider===id));
     if(action==='disconnect'||action==='cancel'&&item?.status==='scheduled')return confirmEditor(view,action,id);
+    if((action==='settle'||action==='copy-draft')&&unconfirmed(view,item)){
+      const mail=view.kind==='mail',copy=action==='copy-draft';
+      return mutate(view,{action:copy?action:mail?'mark-sent':'mark-published',id,version:item.version},
+        copy?'새 초안으로 복사했습니다. 내용을 확인하고 다시 승인해 주세요.':mail?'발송됨으로 표시했습니다.':'게시됨으로 표시했습니다.');
+    }
     if(action==='pause'){
       const source=view.kind==='mail'?view.data.connection:account;
       if(!source)return;

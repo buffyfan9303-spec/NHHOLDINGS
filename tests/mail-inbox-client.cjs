@@ -50,7 +50,10 @@ async function scenario(page,label){
       }
       const view=url.searchParams.get('view');
       if(view==='accounts')return json({accounts,rules,calendarConnected:true,calendars:[{id:'primary',label:'기본 캘린더'}],timezones:['Asia/Seoul','UTC'],configured:true,callback:source+'/api/personal/mail-inbox/oauth',maxAccounts:5,
-        reviews:[{accountId:'gaaaaaaaaaaaaaaaaaaaaaaaa',messageId:'r1',subject:'<b>날짜 미정</b> 회의 <script>x</script>',from:'팀 <team@example.com>',reason:'ambiguous',at:new Date().toISOString()}]});
+        reviews:[{accountId:'gaaaaaaaaaaaaaaaaaaaaaaaa',messageId:'r1',subject:'<b>날짜 미정</b> 회의 <script>x</script>',from:'팀 <team@example.com>',reason:'ambiguous',at:new Date().toISOString()},
+          {accountId:'gaaaaaaaaaaaaaaaaaaaaaaaa',messageId:'r2',subject:'미팅 시간 변경',from:'team@example.com',reason:'changed',at:new Date().toISOString(),link:'https://mail.google.com/mail/?authuser=a%40example.invalid#all/r2',
+            existing:{title:'기존 <b>미팅</b>',start:'2026-12-30T01:00:00.000Z',end:'2026-12-30T02:00:00.000Z',link:null,registered:true}},
+          {accountId:'gaaaaaaaaaaaaaaaaaaaaaaaa',messageId:'r3',subject:'나쁜 링크',from:'team@example.com',reason:'constructor',at:new Date().toISOString(),link:'javascript:alert(1)'}]});
       if(view==='inbox'){
         const accountId=url.searchParams.get('accountId')||'',cursor=url.searchParams.get('cursor')||'';
         calls.inbox.push({accountId,cursor});
@@ -138,6 +141,12 @@ async function scenario(page,label){
   // 검토 목록의 제목은 글자로만 보인다(HTML 실행 없음).
   assert.equal(await root.locator('.inbox-reviews script, .inbox-reviews b b').count(),0);
   assert.match(await root.locator('.inbox-reviews').innerText(),/<b>날짜 미정<\/b> 회의/);
+  assert.match(await root.locator('.inbox-reviews').innerText(),/날짜나 시각이 분명하지 않습니다/);
+  const changed=root.locator('.inbox-reviews li',{hasText:'미팅 시간 변경'});
+  assert.match(await changed.innerText(),/바뀐 것 같습니다[\s\S]*기존 일정: 기존 <b>미팅<\/b> · .*10:00/);
+  assert.match(await changed.getByRole('link').getAttribute('href'),/#all\/r2$/);
+  await touch(changed.getByRole('link'),'검토 원본 메일');
+  assert.equal(await root.locator('.inbox-reviews li',{hasText:'나쁜 링크'}).getByRole('link').count(),0);
   await form.locator('[name=sender]').fill('team@example.com');
   await form.locator('[name=durationMinutes]').selectOption('60');
   await fits('규칙 폼');
@@ -186,7 +195,7 @@ async function setupScenario(page){
     if(url.pathname==='/api/personal/mail-inbox/oauth'){oauthHits++;return route.fulfill({status:204,body:''});}
     if(url.pathname==='/api/personal/mail-inbox'){
       if(req.method()==='POST')return route.fulfill({status:500,json:{error:'unexpected'}});
-      const base={accounts:[],rules:[],calendarConnected:false,calendars:[{id:'primary',label:'기본 캘린더'}],timezones:['Asia/Seoul','UTC'],configured:false,reviews:[]};
+      const base={accounts:[{id:'gc',address:'c@example.invalid',status:'active'}],rules:[],calendarConnected:false,calendarExpired:true,calendars:[{id:'primary',label:'기본 캘린더'}],timezones:['Asia/Seoul','UTC'],configured:false,reviews:[]};
       return route.fulfill({json:url.searchParams.get('view')==='inbox'?{...base,messages:[],nextCursor:null,errors:[]}:base});
     }
     if(url.pathname==='/api/personal')return route.fulfill({json:{account:{id:owner,email:'fixture@example.invalid',owner:false},items:[],agenda:[],projects:[]}});
@@ -199,6 +208,7 @@ async function setupScenario(page){
   await root.locator('.inbox-callout').first().waitFor();
   assert.match(await root.locator('[data-inbox-message]').innerText(),/Google 연동 앱을 먼저 저장/);
   assert.equal(new URL(page.url()).searchParams.has('mailInbox'),false,'복귀 값 제거');
+  assert.match(await root.locator('[data-inbox-rule-form]').innerText(),/캘린더 연결이 만료되어[\s\S]*다시 연결하세요/);
   await root.getByRole('link',{name:'Gmail 계정 추가'}).click();
   await page.waitForTimeout(150);
   assert.equal(oauthHits,0,'앱 미설정이면 OAuth로 이동하지 않는다');

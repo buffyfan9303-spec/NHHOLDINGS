@@ -3,8 +3,8 @@ import {type NextRequest, NextResponse} from 'next/server';
 import {pool} from '@/server/postgres.cjs';
 import {accessStatus, canUsePersonalWorkspace, identity} from './auth';
 import {canRunPersonalAutomation} from './personal-automation-access';
-import {calendarConnectionStatus, googleConnectorApp, oauthSession, registerMailRuleEvent} from './personal-connectors';
-import {evaluateRule, maskEmail, mergeInboxes, publicAccount, removeAccount, upsertAccount,
+import {calendarConnectionStatus, googleConnectorApp, oauthSession, holdMailRuleRetry, registerMailRuleEvent, relatedMailEvent, retryMailRuleEvents} from './personal-connectors';
+import {evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
   type AccountPage, type CalendarRule, type InboxMessage, type MailAccount} from './personal-mail-accounts';
 import {hash, MarketError, marketOrigin, seal, unseal} from './security';
 
@@ -31,12 +31,15 @@ export const inboxCallback = () => marketOrigin() + callbackPath;
 
 type Token = {accessToken: string; refreshToken: string; expiresAt: number; appHash: string};
 type StoredRule = {enabled: boolean; activatedAt?: string; senders: string[]; labelId?: string; calendarId: 'primary';
-  timeZone: (typeof inboxTimeZones)[number]; durationMinutes: number; watermark?: string};
+  timeZone: (typeof inboxTimeZones)[number]; durationMinutes: number; watermark?: string; scan?: RuleScan};
+// 한 번에 다 읽지 못한 메일의 이어 읽기 위치. ids는 최신순(처리는 뒤에서부터), token·q는 아직 남은 목록 페이지, newest는 처리를 마친 가장 늦은 메일 시각이다.
+// failed는 읽지 못한 메일과 시도 횟수다. 이것이 모두 비어야 watermark를 올린다.
+type RuleScan = {ids: string[]; token?: string; q?: string; newest?: string; failed?: {id: string; tries: number}[]};
 type Registry = {ownerId?: string; ownerEmail?: string; accounts?: MailAccount[]; secrets?: Record<string, string>; rules?: Record<string, StoredRule>};
 type Flow = {ownerId: string; stateHash: string; session: string; appHash: string; deadline: number; used?: boolean};
 type Browser = {owner: string; state: string; verifier: string; session: string; deadline: number};
 type AccountError = 'expired' | 'permission' | 'unreachable';
-class GmailFailure extends Error {constructor(public code: AccountError) {super(code);}}
+class GmailFailure extends Error {constructor(public code: AccountError, public status = 0) {super(code);}}
 
 const docId = (owner: string) => owner + ':accounts';
 const flowId = (owner: string) => owner + ':flow';
@@ -106,6 +109,8 @@ async function exchange(app: {clientId: string; clientSecret: string}, appHash: 
     body: new URLSearchParams({client_id: app.clientId, client_secret: app.clientSecret, ...fields})});
   const data = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (data.error === 'invalid_grant') throw new GmailFailure('expired');
+  // 토큰 서버의 일시 오류를 권한 문제로 알리지 않는다.
+  if (response.status === 429 || response.status >= 500) throw new GmailFailure('unreachable', response.status);
   const refresh = data.refresh_token ?? prior?.refreshToken;
   const scopeOk = prior && data.scope === undefined ? true : grantedOk(data.scope);
   if (!response.ok || !scopeOk || typeof data.access_token !== 'string' || !data.access_token || typeof refresh !== 'string' || !refresh ||
@@ -118,7 +123,7 @@ async function googleJSON<T>(url: string, accessToken: string): Promise<T> {
   const response = await upstream(url, {headers: {Authorization: 'Bearer ' + accessToken, Accept: 'application/json'}});
   if (response.status === 401) throw new GmailFailure('expired');
   if (response.status === 403) throw new GmailFailure('permission');
-  if (!response.ok) throw new GmailFailure('unreachable');
+  if (!response.ok) throw new GmailFailure('unreachable', response.status);
   const data = await response.json().catch(() => null);
   if (!data || typeof data !== 'object') throw new GmailFailure('unreachable');
   return data as T;
@@ -239,26 +244,34 @@ type GmailMessage = {id?: unknown; threadId?: unknown; internalDate?: unknown; l
   payload?: {headers?: {name?: unknown; value?: unknown}[]}};
 
 async function readMessage(accessToken: string, id: string): Promise<InboxMessage | null> {
-  const query = '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date';
+  const query = '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Authentication-Results';
   const row = await googleJSON<GmailMessage>(gmailRoot + 'messages/' + enc(id) + query, accessToken);
   const internal = Number(row.internalDate);
   if (row.id !== id || !Number.isSafeInteger(internal) || internal <= 0) return null;
-  const header = (name: string) => row.payload?.headers?.find(item => String(item.name).toLowerCase() === name.toLowerCase())?.value;
-  return {id, threadId: typeof row.threadId === 'string' ? row.threadId.slice(0, 64) : undefined, from: plain(header('From'), 300) || '(보낸 사람 없음)',
+  const values = (name: string) => (row.payload?.headers ?? []).filter(item => String(item.name).toLowerCase() === name.toLowerCase()).map(item => String(item.value ?? ''));
+  const header = (name: string) => values(name)[0];
+  // From이 여러 개거나 너무 길어 끝을 확인할 수 없으면 주소 하나로 읽히지 않게 남긴다(자동 등록 대신 검토).
+  const sender = values('From').join(', ');
+  return {id, threadId: typeof row.threadId === 'string' ? row.threadId.slice(0, 64) : undefined, from: plain(sender, 2_000) + (sender.length > 2_000 ? ' <' : '') || '(보낸 사람 없음)',
     subject: plain(header('Subject'), 300) || '(제목 없음)', date: new Date(internal).toISOString(),
     labelIds: Array.isArray(row.labelIds) ? row.labelIds.filter((label): label is string => typeof label === 'string').slice(0, 50) : [],
-    snippet: snippetText(row.snippet)};
+    snippet: snippetText(row.snippet), ...(dmarcFailed(values('Authentication-Results')) ? {dmarcFailed: true} : {})};
+}
+
+async function listIds(accessToken: string, query: Record<string, string>) {
+  const data = await googleJSON<{messages?: {id?: unknown}[]; nextPageToken?: unknown}>(gmailRoot + 'messages?' + new URLSearchParams(query), accessToken);
+  const ids = (data.messages ?? []).map(row => row.id).filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, 10);
+  const next = typeof data.nextPageToken === 'string' && /^[\w.~-]{1,512}$/.test(data.nextPageToken) ? data.nextPageToken : null;
+  return {ids, nextPageToken: next};
 }
 
 async function listMessages(accessToken: string, query: Record<string, string>) {
-  const data = await googleJSON<{messages?: {id?: unknown}[]; nextPageToken?: unknown}>(gmailRoot + 'messages?' + new URLSearchParams(query), accessToken);
-  const ids = (data.messages ?? []).map(row => row.id).filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, 10);
+  const {ids, nextPageToken} = await listIds(accessToken, query);
   const messages = (await Promise.all(ids.map(id => readMessage(accessToken, id).catch(error => {
     if (error instanceof GmailFailure && error.code !== 'unreachable') throw error;
     return null;
   })))).filter((row): row is InboxMessage => !!row);
-  const next = typeof data.nextPageToken === 'string' && /^[\w.~-]{1,512}$/.test(data.nextPageToken) ? data.nextPageToken : null;
-  return {messages, nextPageToken: next};
+  return {messages, nextPageToken};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -268,6 +281,14 @@ async function listMessages(accessToken: string, query: Record<string, string>) 
 const publicRule = (accountId: string, rule: StoredRule) => ({accountId, enabled: rule.enabled, sender: rule.senders.join(', '), labelId: rule.labelId ?? '',
   calendarId: rule.calendarId, timezone: rule.timeZone, durationMinutes: rule.durationMinutes, activatedAt: rule.enabled ? rule.activatedAt ?? null : null});
 
+const mailLink = (account: MailAccount | undefined, messageId: unknown) =>
+  account && typeof messageId === 'string' && /^[\w-]{1,64}$/.test(messageId) ? 'https://mail.google.com/mail/?authuser=' + enc(account.email) + '#all/' + enc(messageId) : null;
+function reviewEvent(value: unknown) {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  return {title: plain(row.title, 150), start: String(row.start ?? ''), end: String(row.end ?? ''), link: typeof row.link === 'string' ? row.link : null, registered: row.registered === true};
+}
+
 export async function inboxAccounts(owner: string) {
   const [registry, calendar, configured, reviews] = await Promise.all([readRegistry(owner), calendarConnectionStatus(owner), googleConnectorApp(owner),
     pool().query<{data: Record<string, unknown>}>("SELECT data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 " +
@@ -276,10 +297,11 @@ export async function inboxAccounts(owner: string) {
   return {
     accounts: accounts.map(account => {const {id, address, label, status} = publicAccount(account); return {id, address, label: label ?? '', status};}),
     rules: accounts.filter(account => registry.rules?.[account.id]).map(account => publicRule(account.id, registry.rules![account.id])),
-    calendarConnected: calendar.connected,
+    calendarConnected: calendar.connected, calendarExpired: calendar.expired,
     calendars: inboxCalendars, timezones: inboxTimeZones, configured: !!configured, callback: inboxCallback(), maxAccounts,
     reviews: reviews.rows.map(({data}) => ({accountId: String(data.accountId ?? ''), messageId: String(data.messageId ?? ''), subject: plain(data.subject, 150),
-      from: plain(data.from, 200), reason: String(data.reason ?? ''), at: String(data.at ?? '')})),
+      from: plain(data.from, 200), reason: String(data.reason ?? ''), at: String(data.at ?? ''), date: String(data.date ?? ''),
+      link: mailLink(accounts.find(account => account.id === data.accountId), data.messageId), existing: reviewEvent(data.existing)})),
   };
 }
 
@@ -335,10 +357,10 @@ export async function inboxMessages(owner: string, input: {accountId?: string | 
   const view = await inboxAccounts(owner);
   return {
     accounts: view.accounts,
-    messages: merged.items.map(({key, id, accountId, from, subject, date, link, snippet}) => ({key, id, accountId, from, subject, date, link, snippet: snippet ?? ''})),
+    messages: merged.items.map(({key, id, accountId, from, subject, date, link, snippet}) => ({key, id, accountId, from: from.slice(0, 300), subject, date, link, snippet: snippet ?? ''})),
     nextCursor: Object.keys(merged.cursors).length ? Buffer.from(JSON.stringify(merged.cursors)).toString('base64url') : null,
     errors: merged.problems,
-    calendarConnected: calendar.connected,
+    calendarConnected: calendar.connected, calendarExpired: calendar.expired,
   };
 }
 
@@ -366,17 +388,22 @@ function ruleInput(input: Record<string, unknown>, prior?: StoredRule): StoredRu
   if (typeof duration !== 'number' || !Number.isSafeInteger(duration) || duration < 15 || duration > 480) throw new MarketError('일정 길이는 15분에서 480분 사이로 입력해 주세요.');
   // 켠 시각 이후 메일만 처리한다. 껐다가 다시 켜면 새 시각부터 다시 센다(과거 메일 소급 없음).
   const activatedAt = input.enabled ? (prior?.enabled && prior.activatedAt ? prior.activatedAt : new Date().toISOString()) : undefined;
+  const same = input.enabled && prior?.enabled && prior.activatedAt === activatedAt;
+  // 보낸 사람·라벨이 그대로일 때만 읽던 위치를 이어 쓴다. 바뀌면 같은 watermark부터 새 조건으로 다시 찾는다.
+  const sameQuery = same && prior!.labelId === labelId && JSON.stringify(prior!.senders) === JSON.stringify(senders);
   return {enabled: input.enabled, ...(activatedAt ? {activatedAt} : {}), senders, ...(labelId ? {labelId} : {}), calendarId: 'primary',
     timeZone: timeZone as StoredRule['timeZone'], durationMinutes: duration,
-    ...(input.enabled && prior?.enabled && prior.activatedAt === activatedAt && prior.watermark ? {watermark: prior.watermark} : {})};
+    ...(same && prior!.watermark ? {watermark: prior!.watermark} : {}), ...(sameQuery && prior!.scan ? {scan: prior!.scan} : {})};
 }
 
 export async function changeInbox(owner: string, input: Record<string, unknown>) {
   const accountId = typeof input.accountId === 'string' && /^g[a-f0-9]{24}$/.test(input.accountId) ? input.accountId : '';
   if (input.action !== 'disconnect' && input.action !== 'save-rule') throw new MarketError('지원하는 작업을 선택해 주세요.');
   if (!accountId) throw new MarketError('Gmail 계정을 선택해 주세요.');
-  if (input.action === 'save-rule' && input.enabled === true && !(await calendarConnectionStatus(owner)).connected) {
-    throw new MarketError('Google Calendar를 먼저 연결해 주세요. 자동 등록은 기본 캘린더에만 만듭니다.', 412);
+  if (input.action === 'save-rule' && input.enabled === true) {
+    const calendar = await calendarConnectionStatus(owner);
+    if (!calendar.connected) throw new MarketError(calendar.expired ? 'Google Calendar 연결이 만료됐습니다. 다시 연결해 주세요.'
+      : 'Google Calendar를 먼저 연결해 주세요. 자동 등록은 기본 캘린더에만 만듭니다.', 412);
   }
   const client = await pool().connect();
   try {
@@ -405,13 +432,24 @@ export async function changeInbox(owner: string, input: Record<string, unknown>)
 // cron: 켜진 규칙만, 켠 시각 이후, 보낸 사람·라벨이 맞고 시각이 하나로 확실한 메일만 primary 캘린더에 등록
 // ---------------------------------------------------------------------------------------------
 
-type RuleRunOptions = {canRun?: typeof canRunPersonalAutomation; now?: () => number; ownerLimit?: number};
+type RuleRunOptions = {canRun?: typeof canRunPersonalAutomation; now?: () => number; ownerLimit?: number;
+  // 한 실행의 시간·건수 한도. 남은 일은 저장해 두고 다음 실행에서 이어간다.
+  budgetMs?: number; messageLimit?: number; clock?: () => number};
+const maxTries = 5, maxQueue = 500, maxPages = 20, chunkSize = 10;
 
 function searchQuery(rule: StoredRule) {
-  const watermark = rule.watermark ? Date.parse(rule.watermark) - 3_600_000 : 0;
+  const from = rule.scan?.newest ?? rule.watermark;
+  const watermark = from ? Date.parse(from) - 3_600_000 : 0;
   const after = Math.floor(Math.max(Date.parse(rule.activatedAt!), watermark) / 1000);
   const senders = rule.senders.map(sender => 'from:' + sender.replace(/^@/, ''));
   return 'after:' + after + (senders.length ? ' {' + senders.join(' ') + '}' : '');
+}
+
+// 실행 도중 규칙을 껐다 켰거나(activatedAt) 찾는 조건이 바뀌었으면 예전 위치를 쓰지 않는다.
+async function saveProgress(owner: string, accountId: string, rule: StoredRule, scan: RuleScan | null, watermark: string | undefined) {
+  await pool().query("UPDATE nh_documents SET data=jsonb_set(data,ARRAY['rules',$4::text],((data->'rules'->$4) - ARRAY['scan','watermark']) || $5::jsonb),updated=clock_timestamp() WHERE " +
+    scope + " AND data->'rules'->$4->>'activatedAt'=$6 AND data->'rules'->$4->>'enabled'='true' AND data->'rules'->$4->'senders'=$7::jsonb AND coalesce(data->'rules'->$4->>'labelId','')=$8",
+  [kind, docId(owner), owner, accountId, JSON.stringify({...(watermark ? {watermark} : {}), ...(scan ? {scan} : {})}), rule.activatedAt, JSON.stringify(rule.senders), rule.labelId ?? '']);
 }
 
 async function recordReview(owner: string, key: string, row: Record<string, unknown>) {
@@ -420,65 +458,172 @@ async function recordReview(owner: string, key: string, row: Record<string, unkn
   return result.rowCount === 1;
 }
 
-export async function runPersonalMailRules({canRun = canRunPersonalAutomation, now = Date.now, ownerLimit = 20}: RuleRunOptions = {}) {
-  const totals = {owners: 0, accounts: 0, scanned: 0, created: 0, existing: 0, review: 0, failed: 0, skipped: 0};
-  const {rows} = await pool().query<{data: Registry}>(
-    "SELECT data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE '%:accounts' " +
+type RuleTotals = {owners: number; accounts: number; scanned: number; created: number; existing: number; review: number; failed: number; skipped: number; expired: number; pending: number};
+
+// 메일 하나를 판정한다. false면 캘린더에 접근할 수 없어 이 메일을 처리하지 못했다는 뜻이다.
+async function applyRule(owner: string, account: MailAccount, rule: CalendarRule, message: InboxMessage, now: number, totals: RuleTotals) {
+  totals.scanned++;
+  const body = message.snippet ?? '';
+  const decision = evaluateRule(rule, {accountId: account.id, ownerId: owner, message, body}, now);
+  if (decision.action === 'skip' && decision.reason !== 'excluded') return true;
+  const label = 'Gmail 자동 등록 · ' + maskEmail(account.email);
+  const mail = {accountId: account.id, messageId: message.id, ...(message.threadId ? {threadId: message.threadId} : {}), from: message.from, subject: message.subject};
+  const review = async (reason: string, existing?: Record<string, unknown>) => {
+    if (await recordReview(owner, 'mail-rule:' + account.id + ':' + message.id, {accountId: account.id, messageId: message.id, subject: message.subject.slice(0, 150),
+      from: message.from.slice(0, 200), date: message.date, reason, ...(existing ? {existing} : {})})) totals.review++;
+  };
+  // 이미 확인 목록에 있는 메일은 겹쳐 읽어도 다시 판정하지 않는다. 사용자가 확인할 일정을 나중에 자동으로 만들지 않기 위해서다.
+  const reviewed = await pool().query('SELECT 1 FROM nh_documents WHERE ' + scope, [reviewKind, owner + ':' + ('mail-rule:' + account.id + ':' + message.id).slice(0, 64), owner]);
+  if (reviewed.rows.length) return true;
+  // 보낸 사람을 확정하지 못한 메일은 기존 일정과 잇지 않는다.
+  if (decision.action === 'review' && (decision.reason === 'sender-unclear' || decision.reason === 'sender-unverified')) {await review(decision.reason); return true;}
+  const notice = decision.action === 'skip' ? 'cancelled' : noticeKind(message.subject + '\n' + body);
+  const related = await relatedMailEvent(owner, ruleEventKey(owner, account.id, message.id).key, {...mail, date: message.date}, !!notice, label);
+  if (related.own) {
+    if (decision.action === 'create') totals.existing++;
+    return true;
+  }
+  if (related.event && (decision.action === 'create' || notice)) {
+    const event = related.event;
+    // 같은 시각을 다시 알리는 메일(리마인더)은 이미 등록한 일정이다. 새로 만들지도, 확인을 요구하지도 않는다.
+    if (decision.action === 'create' && notice !== 'cancelled' && Date.parse(event.start) === Date.parse(decision.start)) {totals.existing++; return true;}
+    if (!event.registered) await holdMailRuleRetry(owner, event.id);
+    const {id: _id, ...existing} = event;
+    await review(notice === 'cancelled' ? 'cancelled' : 'changed', existing);
+    return true;
+  }
+  if (decision.action !== 'create') {await review(decision.reason); return true;}
+  const result = await registerMailRuleEvent(owner, {key: decision.key, eventId: decision.eventId, title: decision.title, start: decision.start, end: decision.end,
+    source: {label, contact: plain(message.from, 200)}, mail}, now);
+  if (result.state === 'no-calendar') {totals.failed++; return false;}
+  if (result.state === 'registered') totals.created++;
+  else if (result.state === 'exists') totals.existing++;
+  else totals.failed++;
+  return true;
+}
+
+// 한 계정을 정해진 시각·건수까지 읽는다. 목록을 끝까지 모은 뒤 오래된 메일부터 처리해 확정 메일이 뒤이은 변경 메일보다 먼저 등록된다.
+async function runAccount(owner: string, account: MailAccount, stored: StoredRule, token: string, limits: {now: () => number; clock: () => number; until: number; messages: number}, totals: RuleTotals) {
+  const rule: CalendarRule = {enabled: true, activatedAt: stored.activatedAt, ownerId: owner, accountId: account.id, calendarId: 'primary',
+    senders: stored.senders, ...(stored.labelId ? {labels: [stored.labelId]} : {}), timeZone: stored.timeZone, durationMinutes: stored.durationMinutes,
+    exclude: ['취소', '연기', 'cancelled', 'canceled', 'postponed']};
+  const prior = stored.scan;
+  let ids = [...prior?.ids ?? []], page = prior?.token, q = prior?.q ?? searchQuery(stored), newest = prior?.newest ?? stored.watermark;
+  const failed = new Map((prior?.failed ?? []).map(row => [row.id, row.tries]));
+  const retry = [...failed.keys()];
+  const save = async () => {
+    const open = ids.length > 0 || !!page || failed.size > 0;
+    const scan: RuleScan | null = open ? {ids, ...(page ? {token: page, q} : {}), ...(newest ? {newest} : {}), ...(failed.size ? {failed: [...failed].map(([id, tries]) => ({id, tries}))} : {})} : null;
+    await saveProgress(owner, account.id, stored, scan, open ? stored.watermark : newest);
+    return open;
+  };
+  const inTime = () => limits.clock() < limits.until;
+  try {
+    // 이미 모은 목록이 남아 있으면 그것부터 처리한다.
+    if (page || !ids.length) {
+      for (let count = 0; count < maxPages && inTime(); count++) {
+        let result: Awaited<ReturnType<typeof listIds>>;
+        try {
+          result = await listIds(token, {maxResults: '10', q, ...(stored.labelId ? {labelIds: stored.labelId} : {}), ...(page ? {pageToken: page} : {})});
+        } catch (error) {
+          // 오래돼 못 쓰는 페이지 위치면 처음부터 다시 모은다. 같은 메일은 다시 읽어도 한 번만 등록된다.
+          if (page && error instanceof GmailFailure && error.status === 400) {page = undefined; ids = [];}
+          throw error;
+        }
+        const seen = new Set(ids);
+        ids.push(...result.ids.filter(id => !seen.has(id) && !failed.has(id)));
+        // 한도를 넘으면 최신 쪽을 덜어 낸다. 처리한 데까지만 위치가 올라가므로 다음에 다시 찾는다.
+        if (ids.length > maxQueue) ids = ids.slice(-maxQueue);
+        page = result.nextPageToken ?? undefined;
+        if (!page) break;
+      }
+    }
+    // 목록을 끝까지 모으지 못했으면 처리하지 않고 위치만 남긴다(최신 메일부터 처리하지 않기 위해).
+    let left = limits.messages;
+    while (!page && left > 0 && inTime() && (retry.length || ids.length)) {
+      const size = Math.min(chunkSize, left);
+      const batch = retry.splice(0, size);
+      batch.push(...ids.slice(-(size - batch.length) || ids.length).reverse());
+      const rows = await Promise.all(batch.map(async id => {
+        try {return {id, message: await readMessage(token, id)};}
+        catch (error) {
+          if (!(error instanceof GmailFailure) || error.code !== 'unreachable') throw error;
+          // 지워진 메일은 끝난 것으로 보고, 나머지는 다음 실행에서 다시 읽는다.
+          return error.status === 404 || error.status === 410 ? {id, message: null} : {id, message: null, error: true};
+        }
+      }));
+      for (const [position, row] of rows.entries()) {
+        // 시간이 다 되면 하나는 끝낸 뒤 멈춘다. 남은 메일은 목록에 그대로 있다.
+        if (position && !inTime()) break;
+        const known = failed.get(row.id);
+        if (row.error) {
+          const tries = (known ?? 0) + 1;
+          totals.failed++;
+          if (tries < maxTries) failed.set(row.id, tries);
+          else {
+            // 계속 읽지 못하는 메일은 조용히 버리지 않고 원본 링크와 함께 확인 목록에 남긴다.
+            if (await recordReview(owner, 'mail-rule:' + account.id + ':' + row.id, {accountId: account.id, messageId: row.id, subject: '', from: '', date: '', reason: 'unreadable'})) totals.review++;
+            failed.delete(row.id);
+          }
+        } else {
+          if (row.message && !await applyRule(owner, account, rule, row.message, limits.now(), totals)) {await save(); return {calendar: false, open: true};}
+          failed.delete(row.id);
+          if (row.message && !(Date.parse(newest ?? '') > Date.parse(row.message.date))) newest = row.message.date;
+        }
+        if (ids.at(-1) === row.id) ids.pop();
+        left--;
+      }
+      await save();
+    }
+    return {calendar: true, open: await save()};
+  } catch (error) {
+    await save();
+    throw error;
+  }
+}
+
+export async function runPersonalMailRules({canRun = canRunPersonalAutomation, now = Date.now, ownerLimit = 20, budgetMs = 90_000, messageLimit = 30, clock = Date.now}: RuleRunOptions = {}) {
+  const totals: RuleTotals = {owners: 0, accounts: 0, scanned: 0, created: 0, existing: 0, review: 0, failed: 0, skipped: 0, expired: 0, pending: 0};
+  const deadline = clock() + budgetMs;
+  const {rows} = await pool().query<{id: string; data: Registry}>(
+    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE '%:accounts' " +
     "AND EXISTS (SELECT 1 FROM jsonb_each(coalesce(data->'rules','{}'::jsonb)) r WHERE r.value->>'enabled'='true') ORDER BY updated,id LIMIT $2",
     [kind, ownerLimit]);
-  for (const {data: registry} of rows) {
+  for (const [index, {id, data: registry}] of rows.entries()) {
+    // 시간이 다 되면 남은 사용자는 순서를 유지한 채 다음 실행에서 먼저 처리한다.
+    if (clock() >= deadline) {totals.pending += rows.length - index; break;}
+    // 결과와 상관없이 순서를 맨 뒤로 보낸다. 건너뛰거나 실패한 사용자가 다른 사용자의 차례를 막지 않는다.
+    await pool().query("UPDATE nh_documents SET updated=clock_timestamp() WHERE workspace='live' AND kind=$1 AND id=$2", [kind, id]);
+    const until = clock() + (deadline - clock()) / (rows.length - index);
     const owner = registry.ownerId ?? '';
-    if (!owner || !registry.ownerEmail || !(await canRun(owner, registry.ownerEmail))) {totals.skipped++; continue;}
-    // 캘린더가 연결되지 않았으면 Gmail도 읽지 않는다.
-    if (!(await calendarConnectionStatus(owner)).connected) {totals.skipped++; continue;}
-    const configured = await googleConnectorApp(owner);
-    totals.owners++;
-    const active = (registry.accounts ?? []).filter(account => account.status === 'active' && registry.rules?.[account.id]?.enabled && registry.rules[account.id].activatedAt);
-    owner: for (const account of active.slice(0, maxAccounts)) {
-      const stored = registry.rules![account.id];
-      const rule: CalendarRule = {enabled: true, activatedAt: stored.activatedAt, ownerId: owner, accountId: account.id, calendarId: 'primary',
-        senders: stored.senders, ...(stored.labelId ? {labels: [stored.labelId]} : {}), timeZone: stored.timeZone, durationMinutes: stored.durationMinutes,
-        exclude: ['취소', '연기', 'cancelled', 'canceled', 'postponed']};
-      totals.accounts++;
-      let newest = stored.watermark ? Date.parse(stored.watermark) : 0;
-      try {
-        const token = await accountToken(owner, account.id, configured);
-        const messages: InboxMessage[] = [];
-        let pageToken: string | null = null;
-        for (let page = 0; page < 3; page++) {
-          const result = await listMessages(token, {maxResults: '10', q: searchQuery(stored), ...(stored.labelId ? {labelIds: stored.labelId} : {}),
-            ...(pageToken ? {pageToken} : {})});
-          messages.push(...result.messages);
-          pageToken = result.nextPageToken;
-          if (!pageToken) break;
+    try {
+      if (!owner || !registry.ownerEmail || !(await canRun(owner, registry.ownerEmail))) {totals.skipped++; continue;}
+      // 캘린더가 연결되지 않았으면 Gmail도 읽지 않는다. 만료는 사용자가 다시 연결해야 하므로 따로 센다.
+      const calendar = await calendarConnectionStatus(owner);
+      if (!calendar.connected) {totals.skipped++; if (calendar.expired) totals.expired++; continue;}
+      const configured = await googleConnectorApp(owner);
+      totals.owners++;
+      const active = (registry.accounts ?? []).filter(account => account.status === 'active' && registry.rules?.[account.id]?.enabled && registry.rules[account.id].activatedAt).slice(0, maxAccounts);
+      const retried = await retryMailRuleEvents(owner, {accounts: Object.entries(registry.rules ?? {}).filter(([, rule]) => rule.enabled).map(([key]) => key), now: now(), until: Date.now() + until - clock()});
+      totals.created += retried.created;
+      totals.failed += retried.failed;
+      if (!retried.calendar) continue;
+      for (const [order, account] of active.entries()) {
+        if (clock() >= until) {totals.pending += active.length - order; break;}
+        totals.accounts++;
+        try {
+          const token = await accountToken(owner, account.id, configured);
+          const result = await runAccount(owner, account, registry.rules![account.id], token,
+            {now, clock, until: clock() + (until - clock()) / (active.length - order), messages: messageLimit}, totals);
+          if (result.open) totals.pending++;
+          // 캘린더 접근이 안 되면 이 사용자 처리를 멈추고 다음 실행에서 이어간다.
+          if (!result.calendar) break;
+        } catch {
+          totals.failed++;
         }
-        for (const message of messages.sort((a, b) => Date.parse(a.date) - Date.parse(b.date))) {
-          totals.scanned++;
-          const decision = evaluateRule(rule, {accountId: account.id, ownerId: owner, message, body: message.snippet ?? ''}, now());
-          const reviewKey = 'mail-rule:' + account.id + ':' + message.id;
-          if (decision.action === 'create') {
-            const result = await registerMailRuleEvent(owner, {key: decision.key, eventId: decision.eventId, title: decision.title, start: decision.start, end: decision.end,
-              source: {label: 'Gmail 자동 등록 · ' + maskEmail(account.email), contact: plain(message.from, 200)}});
-            // 캘린더 접근이 안 되면 이 사용자 처리를 멈추고 다음 실행에서 이어간다(워터마크를 올리지 않는다).
-            if (result.state === 'no-calendar') {totals.failed++; break owner;}
-            if (result.state === 'registered') totals.created++;
-            else if (result.state === 'exists') totals.existing++;
-            else totals.failed++;
-          } else if (decision.action === 'review' || decision.reason === 'excluded') {
-            if (await recordReview(owner, reviewKey, {accountId: account.id, messageId: message.id, subject: message.subject.slice(0, 150),
-              from: message.from.slice(0, 200), date: message.date, reason: decision.reason})) totals.review++;
-          }
-          newest = Math.max(newest, Date.parse(message.date));
-        }
-        if (newest > 0) {
-          // 실행 도중 규칙을 껐다 켰으면(activatedAt 변경) 예전 워터마크를 쓰지 않는다.
-          await pool().query("UPDATE nh_documents SET data=jsonb_set(data,ARRAY['rules',$4::text,'watermark'],to_jsonb($5::text)),updated=clock_timestamp() WHERE " +
-            scope + " AND data->'rules'->$4->>'activatedAt'=$6 AND data->'rules'->$4->>'enabled'='true'",
-          [kind, docId(owner), owner, account.id, new Date(newest).toISOString(), stored.activatedAt]);
-        }
-      } catch {
-        totals.failed++;
       }
+    } catch {
+      totals.failed++;
     }
   }
   return totals;
