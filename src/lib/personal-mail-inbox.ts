@@ -483,12 +483,13 @@ async function applyRule(owner: string, account: MailAccount, rule: CalendarRule
     if (decision.action === 'create') totals.existing++;
     return true;
   }
+  if (related.ambiguous) {await review(notice === 'cancelled' ? 'cancelled' : 'changed'); return true;}
   if (related.event && (decision.action === 'create' || notice)) {
     const event = related.event;
-    // 같은 시각을 다시 알리는 메일(리마인더)은 이미 등록한 일정이다. 새로 만들지도, 확인을 요구하지도 않는다.
-    if (decision.action === 'create' && notice !== 'cancelled' && Date.parse(event.start) === Date.parse(decision.start)) {totals.existing++; return true;}
+    // 같은 대화에서 같은 시각을 다시 알리는 메일(리마인더)은 이미 등록한 일정이다. 새로 만들지도, 확인을 요구하지도 않는다.
+    if (decision.action === 'create' && event.sameThread && notice !== 'cancelled' && Date.parse(event.start) === Date.parse(decision.start)) {totals.existing++; return true;}
     if (!event.registered) await holdMailRuleRetry(owner, event.id);
-    const {id: _id, ...existing} = event;
+    const {id: _id, sameThread: _thread, ...existing} = event;
     await review(notice === 'cancelled' ? 'cancelled' : 'changed', existing);
     return true;
   }

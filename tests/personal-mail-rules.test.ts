@@ -254,7 +254,11 @@ test('한 사용자가 시간을 독점하지 않고, 건너뛴 사용자가 다
   w.boxes[3].push({id: 'c2', at: base + 9, subject: '두 번째', snippet: `${day(31)} 10:00`});
   const canRun = async (owner: string) => owner === c.id;
   let created = 0;
-  for (let i = 0; i < 3; i++) created += (await runPersonalMailRules({canRun, ownerLimit: 1})).created;
+  for (let i = 0; i < 3; i++) {
+    // PGlite의 시계는 밀리초 단위라 같은 순간의 갱신은 순서를 가릴 수 없다.
+    await new Promise(resolve => setTimeout(resolve, 3));
+    created += (await runPersonalMailRules({canRun, ownerLimit: 1})).created;
+  }
   assert.equal(created, 1);
 }));
 
@@ -309,6 +313,79 @@ test('Google이 DMARC 실패로 판정한 메일은 확인 목록으로 보내�
   const reviews = (await w.inbox(who)).reviews as Record<string, any>[];
   assert.deepEqual(reviews.map(row => row.messageId).sort(), ['fail', 'fail-over-forged-pass', 'fail-upper', 'fake-cancel']);
   assert.ok(reviews.every(row => row.reason === 'sender-unverified' && !row.existing));
+}));
+
+// 배포 전 문서: 메일 정보(proposal.mail)와 다음 시도 시각이 없다.
+async function stored(w: Awaited<ReturnType<typeof build>>, who: User & {account: string}, n: number, {title = '일정 ' + n, state = 'failed', code = 'unreachable', connectionId = 'conn-1', legacy = false} = {}) {
+  const id = '2d8af025-86e5-4ef0-8fc5-0000000000' + String(n).padStart(2, '0'), at = new Date(base).toISOString();
+  await w.db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-calendar-approval',$1,$2)", [who.id + ':' + id, JSON.stringify({ownerId: who.id, createdAt: at, approvedAt: at, attempts: 1, state,
+    ...(state === 'registered' ? {receipt: {eventId: 'abcde' + n, link: null, confirmedAt: at, via: 'created'}} : {failure: {at, code}}),
+    proposal: {id, taskId: 'mail-rule:x' + n, taskVersion: 0, title, start: day(30) + 'T01:00:00.000Z', end: day(30) + 'T02:00:00.000Z', connectionId, expiresAt: Date.parse(day(30)), eventId: 'abcde' + String(n).padStart(4, '0'), origin: 'mail-rule',
+      source: {kind: 'gmail', label: 'Gmail 자동 등록 · box', contact: 'pm@partner.invalid'},
+      ...(legacy ? {} : {mail: {accountId: who.account, messageId: 'x' + n, threadId: 'tx' + n, from: 'pm@partner.invalid', subject: title}})}})]);
+  return id;
+}
+
+test('배포 전에 실패한 일정은 자동으로 되살리지 않고 수동 재시도만 받는다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  const id = await stored(w, who, 1, {title: '미팅 예약', legacy: true});
+  await stored(w, who, 2, {title: '결과 모름', state: 'uncertain', code: 'unconfirmed', legacy: true});
+  await stored(w, who, 3, {title: '미팅 예약 변경', state: 'registered', legacy: true});
+  for (const at of [0, 600, 3000]) assert.equal((await runPersonalMailRules({now: minutes(at)})).created, 0);
+  assert.deepEqual([google.posts, google.gets], [0, 0]);
+  // 수동 재시도가 다시 일시 오류여도 자동 재시도 대상이 되지 않는다.
+  google.post = 429;
+  await w.approve(who, id);
+  assert.equal((await w.approvals(who)).find(row => row.id === id)!.failure.autoRetryAt, undefined);
+  google.post = 'ok';
+  await runPersonalMailRules({now: minutes(3000)});
+  assert.equal(google.events.size, 0);
+  assert.equal((await w.approve(who, id)).body.state, 'registered');
+}));
+
+test('이전 연결의 결과 모름 기록이 쌓여도 정상 재시도가 밀리지 않고, 할 일이 없으면 토큰을 갱신하지 않는다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  for (let i = 1; i <= 7; i++) await stored(w, who, i, {state: 'uncertain', code: 'unconfirmed', connectionId: 'old'});
+  // 토큰을 갱신하면 만료로 바뀌므로 갱신하지 않았음을 확인할 수 있다.
+  await w.setCalendar(who, w.calendarToken(Date.now() - 1));
+  google.refresh = 'invalid_grant';
+  assert.equal((await runPersonalMailRules()).failed, 0);
+  assert.deepEqual(await calendarConnectionStatus(who.id), {connected: true, expired: false});
+  await w.setCalendar(who, w.calendarToken());
+  await stored(w, who, 8, {title: '정상 재시도'});
+  await stored(w, who, 9, {title: '이전 연결의 확인된 실패', connectionId: 'old'});
+  await stored(w, who, 10, {title: '지금 연결의 결과 모름', state: 'uncertain', code: 'unconfirmed'});
+  assert.equal((await runPersonalMailRules()).created, 3);
+  assert.deepEqual([...google.events.values()].map(event => event.summary).sort(), ['이전 연결의 확인된 실패', '정상 재시도', '지금 연결의 결과 모름']);
+}));
+
+test('제목만 같은 확정 메일은 별개 일정으로 등록하고 앞 일정의 재시도를 멈추지 않는다', () => world(async w => {
+  const who = await w.add(1), {google} = w, subject = '예약이 확정되었습니다';
+  google.post = 503;
+  w.boxes[1].push({id: 'a', at: base, subject, snippet: `${day(30)} 10:00`});
+  await runPersonalMailRules();
+  google.post = 'ok';
+  w.boxes[1].push({id: 'b', at: base + 1, subject, snippet: `${day(40)} 15:00`}, {id: 'c', at: base + 2, subject, snippet: `회의실 B ${day(40)} 15:00`});
+  assert.equal((await runPersonalMailRules()).created, 2, '같은 시각이어도 버리지 않는다');
+  assert.equal((await runPersonalMailRules({now: minutes(600)})).created, 1);
+  assert.equal(google.events.size, 3);
+  assert.deepEqual((await w.inbox(who)).reviews, []);
+}));
+
+test('제목만으로 묶인 변경 메일은 후보가 하나일 때만 재시도를 멈추고, 여럿이면 확인 목록에만 남긴다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  google.post = 503;
+  w.boxes[1].push({id: 'a', at: base, subject: '상담 예약', snippet: `${day(30)} 10:00`}, {id: 'b', at: base + 1, subject: '상담 예약', snippet: `${day(31)} 10:00`},
+    {id: 'c', at: base + 2, subject: '점검 예약', snippet: `${day(32)} 10:00`});
+  await runPersonalMailRules();
+  google.post = 'ok';
+  w.boxes[1].push({id: 'a2', at: base + 3, subject: '상담 예약 변경', snippet: `${day(33)} 10:00`}, {id: 'c2', at: base + 4, subject: '점검 예약 변경', snippet: `${day(32)} 10:00`});
+  assert.equal((await runPersonalMailRules()).created, 0);
+  const reviews = Object.fromEntries((await w.inbox(who)).reviews.map((row: any) => [row.messageId, row]));
+  assert.deepEqual([reviews.a2.reason, reviews.a2.existing], ['changed', null]);
+  assert.deepEqual([reviews.c2.reason, reviews.c2.existing.title], ['changed', '점검 예약'], '제목만 같으면 같은 시각이어도 확인받는다');
+  await runPersonalMailRules({now: minutes(600)});
+  assert.deepEqual([...google.events.values()].map(event => event.summary), ['상담 예약', '상담 예약']);
 }));
 
 test('캘린더 연결 만료를 저장·표시하고 재연결하면 풀며, 일시 오류는 만료로 보지 않는다', () => world(async w => {
