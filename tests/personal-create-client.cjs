@@ -28,7 +28,7 @@ function ready(id,kind,version=2,extra={}){
 }
 
 async function scenario(page,name,tag,width){
- const posts=[];const state={creations:[],jev:{configured:false,version:0}};let mode='fail';let release=null;
+ const posts=[];const state={creations:[],jev:{configured:false,version:0}};let mode='fail';let release=null;let account=owner;
  await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
   if(url.origin!==source)return route.abort();
@@ -39,7 +39,7 @@ async function scenario(page,name,tag,width){
    return route.fulfill({contentType:types[path.extname(file)]||'application/octet-stream',body:fs.readFileSync(file)});
   }
   if(url.pathname==='/api/personal/create'){
-   assert.equal(req.headers()['x-personal-account'],owner);
+   assert.equal(req.headers()['x-personal-account'],account);
    if(req.method()==='GET')return route.fulfill({json:{kinds:{},providers:[],creations:state.creations,jev:state.jev}});
    const body=req.postDataJSON();posts.push(body);
    if(body.action==='jev-save'||body.action==='jev-remove'){state.jev={configured:body.action==='jev-save',version:state.jev.version+1};return route.fulfill({json:state.jev});}
@@ -177,8 +177,48 @@ async function scenario(page,name,tag,width){
  assert.equal(await root.locator('[data-create-list] .create-card').count(),1);
 
  // 5. 계정 해제 시 화면과 진행 상태를 비운다.
- await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});
+ const leave=()=>page.evaluate(()=>{window.NuriPersonalAccount=null;window.NuriPersonalCreate.suspend();});
+ const enter=async who=>{account=who;await page.evaluate(async id=>{window.NuriPersonalAccount=id;await window.NuriPersonalCreate.mount();},who);};
+ const typed='다른 탭에 다녀와도 남아야 하는 요청입니다';
+ await root.locator('.create-kind').filter({hasText:'포스터 이미지'}).click();
+ await brief.fill(typed);
+ await root.locator('.create-jev summary').click();
+ await root.getByLabel('Jev API 키').fill('jev-fixture-never-kept');
+ mode='fail';
+ await go.click();
+ await page.getByText('다시 누르면 같은 요청으로').waitFor();
+ const pending=posts.at(-1).requestId;
+ await leave();
  assert.equal(await root.locator('*').count(),0);
+ // 계정을 다시 확인하기 전에는 되살리지 않는다.
+ await page.evaluate(()=>window.NuriPersonalCreate.mount());
+ assert.equal(await root.locator('*').count(),0,'nothing is restored before the account is confirmed');
+ // 6. 같은 계정이면 종류·요청·만드는 방법을 되살리고, 다시 누르면 같은 요청 ID로 이어 간다. 비밀 키는 되살리지 않는다.
+ await leave();await enter(owner);
+ assert.equal(await brief.inputValue(),typed);
+ assert.equal(await root.locator('[name=kind]:checked').getAttribute('value'),'poster');
+ assert.match(await brief.getAttribute('placeholder'),/플리마켓/);
+ assert.equal(await root.locator('[name=jevKey]').inputValue(),'');
+ assert.equal(await go.isDisabled(),false);
+ mode='fail';
+ await go.click();
+ await page.getByText('다시 누르면 같은 요청으로').waitFor();
+ assert.equal(posts.at(-1).requestId,pending,'the same request continues after coming back');
+ if(shots)await page.screenshot({path:path.join(shots,'create-restored-'+tag+'.png')});
+ // 7. 다른 계정에는 보이지 않고, 그 뒤 원래 계정으로 돌아와도 버려져 있다.
+ await leave();await enter('create-fixture-b');
+ assert.equal(await brief.inputValue(),'');
+ assert.equal(await root.locator('[name=kind]:checked').getAttribute('value'),'shop');
+ assert.doesNotMatch(await page.content(),/남아야 하는 요청/);
+ await leave();await enter(owner);
+ assert.equal(await brief.inputValue(),'','a visit by another account discards the kept input');
+ // 8. 브라우저가 보관했다가 되살린 화면(로그아웃 뒤 뒤로 가기)에서는 버린다.
+ await brief.fill(typed);
+ await leave();
+ await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await enter(owner);
+ assert.equal(await brief.inputValue(),'');
+ assert.equal(await page.evaluate(text=>[localStorage,sessionStorage].some(s=>JSON.stringify(s).includes(text)),typed),false,'never written to browser storage');
 }
 
 (async()=>{

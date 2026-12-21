@@ -270,6 +270,13 @@ async function scenario(page,tag,width){
  gate();
  await page.getByText('되돌린 새 판을 만들었습니다.').waitFor();
  assert.equal(await root.getByRole('button',{name:'한 번에 만들기'}).isDisabled(),false,'controls unlock after the revert');
+ // 2-4b. 고칠 내용을 적다가 다른 탭에 다녀와도 같은 계정이면 그대로 남는다.
+ await headCard.getByLabel('무엇을 고칠까요?').fill('첫 상품 이름을 바꿔 주세요');
+ await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});
+ await page.evaluate(()=>window.NuriPersonalCreate.mount());
+ assert.equal(await headCard.getByLabel('무엇을 고칠까요?').inputValue(),'첫 상품 이름을 바꿔 주세요');
+ await headCard.getByRole('button',{name:'취소'}).click();
+ await root.locator('[data-create-family="'+parentId+'"] [data-create-versions]').click();
  // 2-5. 링크 끄기 중에 화면을 떠나도 예외 없이 끝난다(페이지 오류는 시나리오 끝에서 확인).
  unshareSlow=true;
  await root.locator('[data-create-id="'+parentId+'"]').getByRole('button',{name:'링크 끄기'}).click();

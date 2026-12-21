@@ -13,6 +13,24 @@
   let root, owner = null, controller = null, state = null, busy = false, requestId = null, last = null;
   // 고쳐 만들기 입력은 목록을 다시 그려도 남도록 따로 둔다(같은 지시로 다시 누르면 같은 요청 ID).
   let revise = null, undoBrief = null;
+  // 다른 탭에 다녀오면 화면을 비운다. 적던 내용은 계정 ID와 함께 메모리에만 두고, 같은 계정이 다시 확인됐을 때만 되살린다.
+  // 다른 계정이 열면 버린다. 브라우저 저장소에는 쓰지 않고, Jev 키는 보관하지 않는다.
+  let kept = null;
+  function keep() {
+    const form = root?.querySelector('[data-create-form]');
+    if (!owner || !form) return;
+    kept = {owner, kind:form.elements.kind.value, brief:form.elements.brief.value, source:form.elements.source.value, requestId, revise};
+  }
+  function restore(saved) {
+    const form = root.querySelector('[data-create-form]');
+    form.elements.kind.value = saved.kind;
+    form.elements.brief.value = saved.brief;
+    form.elements.brief.placeholder = kinds[saved.kind][2];
+    requestId = saved.requestId; revise = saved.revise;
+    // 만드는 방법은 목록을 불러온 뒤 paint()가 고른다. 그사이 연결이 끊긴 AI면 기본값으로 돌아간다.
+    const source = form.elements.source;
+    if (saved.source) { source.append(Object.assign(el('option', '불러오는 중'), {value:saved.source})); source.value = saved.source; }
+  }
   // 펼친 판 묶음(원본 ID)과 경과 시간 타이머. 목록을 다시 그려도 펼친 상태는 유지한다.
   const openFamilies = new Set();
   let ticker = null;
@@ -603,11 +621,15 @@
     return [head, lead, layout];
   }
 
+  // 로그아웃 뒤 뒤로 가기처럼 브라우저가 보관했던 화면을 되살릴 때는 적던 내용을 버린다.
+  window.addEventListener('pageshow', event => { if (event.persisted) kept = null; });
+
   window.NuriPersonalCreate = {
     async mount() {
       root ??= document.getElementById('personal-create-root');
       if (!root || !window.NuriPersonalAccount) return;
       if (owner === window.NuriPersonalAccount && state) { void load(); return; }
+      const saved = kept; kept = null;
       controller?.abort();
       clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear();
       controller = new AbortController();
@@ -615,9 +637,11 @@
       root.replaceChildren(...template());
       // 불러오기 전 자리 표시는 빈 값으로 둔다. 'draft'로 두면 AI가 연결된 사용자도 첫 화면에서 기본 초안이 선택된 채 남는다.
       root.querySelector('[name=source]').append(Object.assign(el('option', '불러오는 중'), {value:''}));
+      if (saved?.owner === owner) restore(saved);
       await load();
     },
     suspend() {
+      keep();
       controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root?.replaceChildren();
     },
