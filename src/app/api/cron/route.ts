@@ -3,7 +3,7 @@ import {controller} from '@/server/dashboard.cjs';
 import {probeWebsite} from '@/server/operator-desk.cjs';
 import {collect} from '@/lib/dashboard';
 import {alertStreaks, type Streaks} from '@/lib/cron-health';
-import {equal, safeError} from '@/lib/security';
+import {equal, purgeLimits, safeError} from '@/lib/security';
 import {getDB} from '@/lib/db';
 import {runMaintenance} from '@/lib/commerce';
 import {runPersonalMail} from '@/lib/personal-mail';
@@ -67,6 +67,7 @@ export async function GET(req: NextRequest) {
       runPersonalRecurringTasks(),
       runPersonalMailRules(),
     ]);
+    await purgeLimits().catch(error => log('limit-cleanup', error));
     // A rejected stage is a failure; a finished stage that reports failed items is only partial.
     const stages: Record<string, boolean> = {}, values: Record<string, unknown> = {};
     const failures: Record<string, ReturnType<typeof safeError>> = {}, partial: Record<string, number> = {};
