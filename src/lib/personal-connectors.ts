@@ -521,7 +521,7 @@ function attempted(saved:Approval,next:Partial<Approval>,now=Date.now()):Approva
   const row:Approval={...saved,approvedAt:saved.approvedAt??new Date(now).toISOString(),attempts,...next};
   delete row.nextAttemptAt;
   if(row.state==='registered') delete row.failure;
-  const at=row.proposal.origin==='mail-rule'&&row.autoRetry!==false&&transientFailure(row.state,row.failure?.code)?nextAttempt(attempts,now):undefined;
+  const at=row.proposal.origin==='mail-rule'&&row.proposal.mail&&row.autoRetry!==false&&transientFailure(row.state,row.failure?.code)?nextAttempt(attempts,now):undefined;
   return at?{...row,nextAttemptAt:at}:row;
 }
 
@@ -816,16 +816,22 @@ export async function registerMailRuleEvent(owner:string,plan:MailRuleEvent,at=D
 }
 
 // 일시 오류로 못 만든 메일 규칙 일정을 같은 이벤트 ID로 다시 시도한다. 먼저 조회하므로 이미 만들어졌으면 새로 만들지 않는다.
+// 메일 정보가 없는 옛 기록은 어느 계정의 메일인지, 뒤에 변경됐는지 알 수 없어 자동으로 되살리지 않는다. 사용자는 직접 다시 시도할 수 있다.
 export async function retryMailRuleEvents(owner:string,{accounts,now=Date.now(),limit=5,until=Infinity}:{accounts:string[];now?:number;limit?:number;until?:number}) {
   const totals={created:0,failed:0,calendar:true};
   const stamp=new Date(now).toISOString();
+  // 저장된 연결 ID만 읽는다. 토큰 갱신은 다시 시도할 일정이 있을 때만 한다(갱신해도 연결 ID는 같다).
+  const settings=await document<Settings>(owner,'calendar');
+  if(!settings?.token) return totals;
+  const connection=credential<Token>(settings.token).connectionId;
+  // 결과를 모르는 등록은 처음 연결로만 확인할 수 있다. 이전 연결의 기록이 LIMIT를 차지하지 않게 여기서 거른다.
   const {rows}=await pool().query<{id:string;data:Approval}>(
     "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->'proposal'->>'origin'='mail-rule' "+
     "AND (data->>'state'='failed' AND data->'failure'->>'code' IN ('unreachable','not-created') OR data->>'state'='uncertain' AND data->'failure'->>'code'='unconfirmed') "+
     "AND coalesce(data->>'autoRetry','true')<>'false' AND coalesce((data->>'attempts')::int,1)<$3 AND data->'proposal'->>'start'>$4 "+
     "AND coalesce(data->>'nextAttemptAt','')<=$4 AND coalesce((data->'claim'->>'until')::bigint,0)<=$5 "+
-    "AND (data->'proposal'->'mail' IS NULL OR data->'proposal'->'mail'->>'accountId'=ANY($6::text[])) ORDER BY coalesce(data->>'nextAttemptAt',''),id LIMIT $7",
-    [approvalKind,owner,maxAttempts,stamp,Date.now(),accounts,limit]);
+    "AND data->'proposal'->'mail'->>'accountId'=ANY($6::text[]) AND (data->>'state'='failed' OR data->'proposal'->>'connectionId'=$8) ORDER BY coalesce(data->>'nextAttemptAt',''),id LIMIT $7",
+    [approvalKind,owner,maxAttempts,stamp,Date.now(),accounts,limit,connection]);
   if(!rows.length) return totals;
   let token:Token;
   try {token=await access(owner,'calendar');}
@@ -833,7 +839,7 @@ export async function retryMailRuleEvents(owner:string,{accounts,now=Date.now(),
   for(const {id:documentId,data} of rows) {
     if(Date.now()>=until) break;
     const {claim:_old,...saved}=data, id=documentId.slice(owner.length+1), event=saved.proposal.eventId;
-    // 결과를 모르는 등록은 처음 연결로만 확인할 수 있다. 등록되지 않은 것이 확인된 실패는 지금 연결로 이어간다.
+    // 목록을 읽은 뒤 연결이 바뀌었으면 건너뛴다. 등록되지 않은 것이 확인된 실패는 지금 연결로 이어간다.
     if(!event||saved.proposal.connectionId!==token.connectionId&&saved.state==='uncertain') continue;
     saved.proposal={...saved.proposal,connectionId:token.connectionId};
     const claim=randomUUID();
@@ -856,22 +862,27 @@ export async function retryMailRuleEvents(owner:string,{accounts,now=Date.now(),
 
 export type RelatedMailEvent = {id:string;title:string;start:string;end:string;link:string|null;registered:boolean};
 // 이 메일이 가리키는, 아직 끝나지 않은 메일 규칙 일정. own이면 이 메일 자체로 만든 기록이 이미 있다.
-export async function relatedMailEvent(owner:string,key:string,mail:MailOrigin&{date:string},notice:boolean,label:string):Promise<{own:boolean;event?:RelatedMailEvent}> {
+export async function relatedMailEvent(owner:string,key:string,mail:MailOrigin&{date:string},notice:boolean,label:string):Promise<{own:boolean;ambiguous?:boolean;event?:RelatedMailEvent&{sameThread:boolean}}> {
   const own=mailApprovalId(key);
   if(await document<Approval>(owner,own,approvalKind)) return {own:true};
   const {rows}=await pool().query<{id:string;data:Approval}>(
     "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->'proposal'->>'origin'='mail-rule' "+
     "AND data->'proposal'->>'end'>$3 AND (data->'proposal'->'mail'->>'accountId'=$4 OR data->'proposal'->'mail' IS NULL AND data->'proposal'->'source'->>'label'=$5) "+
     "ORDER BY (data->>'state'='registered') DESC,updated DESC,id LIMIT 500",[approvalKind,owner,mail.date,mail.accountId,label]);
-  const match=rows.find(({data})=>{
+  const matches=rows.flatMap(row=>{
+    const {data}=row;
     // 등록했거나, 등록됐을 수 있거나, cron이 곧 다시 만들 일정만 본다. 권한 거부 등으로 닫힌 기록은 일정이 아니다.
-    if(data.state==='failed'&&(data.autoRetry===false||!transientFailure(data.state,data.failure?.code)||(data.attempts??1)>=maxAttempts)) return false;
+    if(data.state==='failed'&&(!data.proposal.mail||data.autoRetry===false||!transientFailure(data.state,data.failure?.code)||(data.attempts??1)>=maxAttempts)) return [];
     const prior=data.proposal.mail??{from:data.proposal.source?.contact??'',subject:data.proposal.title};
-    return sameMailTopic(prior,mail,notice);
+    const topic=sameMailTopic(prior,mail,notice);
+    return topic?[{row,topic}]:[];
   });
+  const thread=matches.find(({topic})=>topic==='thread'), match=(thread??matches[0])?.row;
   if(!match) return {own:false};
+  // 제목만으로 여러 일정과 묶이면 어느 일정인지 고르지 않는다.
+  if(!thread&&matches.length>1) return {own:false,ambiguous:true};
   const {proposal,receipt}=match.data;
-  return {own:false,event:{id:match.id.slice(owner.length+1),title:proposal.title,start:proposal.start,end:proposal.end,link:receipt?.link??null,registered:match.data.state==='registered'}};
+  return {own:false,event:{sameThread:!!thread,id:match.id.slice(owner.length+1),title:proposal.title,start:proposal.start,end:proposal.end,link:receipt?.link??null,registered:match.data.state==='registered'}};
 }
 
 // 변경·취소 메일이 온 일정을 예전 시각으로 자동 등록하지 않는다. 사용자가 직접 다시 시도하는 것은 그대로 할 수 있다.

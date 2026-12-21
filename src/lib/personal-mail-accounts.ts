@@ -328,14 +328,16 @@ export function normalizedTitle(subject: string, loose = false) {
 }
 
 export type MailOrigin = {accountId: string; messageId: string; threadId?: string; from: string; subject: string};
-// 새 메일이 이미 등록한 일정(같은 대화, 또는 같은 보낸 주소와 같은 제목)을 가리키는지.
-export function sameMailTopic(prior: Pick<MailOrigin, 'from' | 'subject' | 'threadId'>, mail: Pick<MailOrigin, 'from' | 'subject' | 'threadId'>, notice: boolean) {
-  if (prior.threadId && mail.threadId && prior.threadId === mail.threadId) return true;
+// 새 메일이 이미 등록한 일정을 가리키는지. 같은 대화면 'thread', 변경·취소 문구(notice)가 있고 보낸 주소와 제목이 같으면 'title'.
+// 문구 없이 제목만 같은 메일은 ‘예약이 확정되었습니다’처럼 매번 같은 제목을 쓰는 별개 일정일 수 있어 묶지 않는다.
+export function sameMailTopic(prior: Pick<MailOrigin, 'from' | 'subject' | 'threadId'>, mail: Pick<MailOrigin, 'from' | 'subject' | 'threadId'>, notice: boolean): 'thread' | 'title' | null {
+  if (prior.threadId && mail.threadId && prior.threadId === mail.threadId) return 'thread';
+  if (!notice) return null;
   const sender = senderAddress(mail.from);
-  if (!sender || senderAddress(prior.from) !== sender) return false;
+  if (!sender || senderAddress(prior.from) !== sender) return null;
   const title = normalizedTitle(mail.subject);
-  if (title && title === normalizedTitle(prior.subject)) return true;
-  return notice && normalizedTitle(mail.subject, true) === normalizedTitle(prior.subject, true);
+  if (title && title === normalizedTitle(prior.subject)) return 'title';
+  return normalizedTitle(mail.subject, true) === normalizedTitle(prior.subject, true) ? 'title' : null;
 }
 
 // 계정 ID와 message ID로 정해지는 결정적 키. Google Calendar event ID 규칙(base32hex 소문자 5~1024자)에 맞는 hex를 쓴다.

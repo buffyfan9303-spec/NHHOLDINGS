@@ -225,9 +225,10 @@ test('기존 일정과 같은 메일인지는 대화 또는 보낸 주소와 제
   assert.equal(normalizedTitle('Re: [변경] 미팅 시간 안내'), '미팅');
   assert.notEqual(normalizedTitle('예약 1'), normalizedTitle('예약 2'));
   const base = {from: '담당 <pm@partner.invalid>', subject: '미팅 예약 확정', threadId: 't1'};
-  assert.equal(sameMailTopic(base, {from: 'x@other.invalid', subject: '무관', threadId: 't1'}, false), true);
-  assert.equal(sameMailTopic(base, {from: 'pm@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), true);
-  assert.equal(sameMailTopic(base, {from: 'other@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), false);
-  assert.equal(sameMailTopic({...base, subject: '예약 1'}, {from: 'pm@partner.invalid', subject: '예약 2', threadId: 't2'}, false), false);
-  assert.equal(sameMailTopic({...base, subject: '1월 5일 회의'}, {from: 'pm@partner.invalid', subject: '회의 1월 6일로 변경', threadId: 't2'}, true), true);
+  assert.equal(sameMailTopic(base, {from: 'x@other.invalid', subject: '무관', threadId: 't1'}, false), 'thread');
+  assert.equal(sameMailTopic(base, {from: 'pm@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), 'title');
+  assert.equal(sameMailTopic(base, {...base, threadId: 't2'}, false), null, '제목만 같은 새 확정 메일은 별개다');
+  assert.equal(sameMailTopic(base, {from: 'other@partner.invalid', subject: '미팅 시간 변경 안내', threadId: 't2'}, true), null);
+  assert.equal(sameMailTopic({...base, subject: '예약 1'}, {from: 'pm@partner.invalid', subject: '예약 2', threadId: 't2'}, false), null);
+  assert.equal(sameMailTopic({...base, subject: '1월 5일 회의'}, {from: 'pm@partner.invalid', subject: '회의 1월 6일로 변경', threadId: 't2'}, true), 'title');
 });
