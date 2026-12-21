@@ -78,3 +78,19 @@ test('order routes and the payment webhook are limited per caller, and only fail
     await db.close();
   }
 });
+
+test('sign-in is also limited per account, so changing the caller address does not help',async()=>{
+  const previous={url:process.env.DATABASE_URL,origin:process.env.MARKET_ORIGIN,supabase:process.env.SUPABASE_URL,fetch:globalThis.fetch},origin='http://127.0.0.1:3120';
+  try{
+    delete process.env.DATABASE_URL;delete process.env.SUPABASE_URL;process.env.MARKET_ORIGIN=origin;
+    globalThis.fetch=async()=>new Response('{}',{status:400});
+    const {POST}=await import('../src/app/api/auth/route');
+    const attempt=async(n:number,email:string)=>(await POST(new NextRequest(origin+'/api/auth',{method:'POST',headers:{origin,'x-real-ip':'10.0.2.'+n},body:JSON.stringify({action:'login',portal:'market',email,password:'wrong-password-123'})}))).status;
+    for(let n=1;n<=10;n++)assert.notEqual(await attempt(n,'target@example.invalid'),429);
+    assert.equal(await attempt(11,'Target@example.invalid'),429);
+    assert.notEqual(await attempt(12,'other@example.invalid'),429);
+  }finally{
+    globalThis.fetch=previous.fetch;
+    for(const [key,value] of [['DATABASE_URL',previous.url],['MARKET_ORIGIN',previous.origin],['SUPABASE_URL',previous.supabase]] as const)if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+});
