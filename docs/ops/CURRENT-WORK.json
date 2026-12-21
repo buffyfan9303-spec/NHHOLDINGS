@@ -1,29 +1,40 @@
 {
-  "updatedAt": "2026-11-30T08:05:00+09:00",
+  "updatedAt": "2026-12-22T07:44:00+09:00",
   "project": "NHHOLDINGS (NURI ONE + NURI MARKET)",
-  "sourceTarget": "이 저장소의 claude/one-multi-mail-1130 작업 체크아웃",
-  "branch": "claude/one-multi-mail-1130",
-  "baselineHead": "651cdae39427dcece0e62479b53efce1c5412a39",
+  "sourceTarget": "이 저장소의 claude/one-fix-1222 브랜치",
+  "branch": "claude/one-fix-1222",
+  "baselineHead": "4c494a6",
   "design": "docs/UNIFIED-ONE-MARKET.md",
   "ledger": "docs/ops/TASKS.json",
   "latestHumanSteering": {
-    "at": "2026-11-30",
-    "quote": "누리원에서 여러 메일 계정 등록·한 번에 보기·메일 내용의 캘린더 자동 등록",
-    "interpretation": "assistant-1130(A1~A7, A7 운영 READY 완료)을 보존하고 mail-accounts-1130(M1~M4)을 추가한다. 실계정 연결·실제 일정 쓰기·발송·운영 DB 쓰기 금지 유지."
+    "at": "2026-12-22",
+    "quote": "전체 시작해",
+    "interpretation": "점검 보고서의 개선점 전체 수정(fix-1222). 운영 배포는 별도 승인."
   },
-  "phase": "MAIL_ACCOUNTS_1130_RELEASING",
-  "notes": "새 지시는 명시적 취소·대체가 아니면 TASKS.json에 추가한다. docs/COLLAB.md에 시작·종료를 기록한다. 2026-11-30 구현 세션은 시간 초과(124)로 끝났고 유효 변경을 보존해 독립 Claude가 통합·검수·PR·배포를 이어받았다(A7).",
+  "phase": "FIX_1222_READY_FOR_APPROVAL",
+  "notes": "운영은 PR #83(1a6f094). 이 브랜치에는 아직 배포되지 않은 원클릭 만들기도 들어 있다. 배포 승인 대기.",
   "previous": {
-    "updatedAt": "2026-11-16T02:58:24Z",
-    "branch": "claude/unified-ops",
-    "baselineHead": "cd1fcbc5b295ff8a2a0ce8bd9cc013da35461816",
-    "phase": "DESIGN_DONE_P0_READY",
+    "updatedAt": "2026-11-30T08:05:00+09:00",
+    "branch": "claude/one-multi-mail-1130",
+    "baselineHead": "651cdae39427dcece0e62479b53efce1c5412a39",
+    "phase": "MAIL_ACCOUNTS_1130_RELEASING",
     "latestHumanSteering": {
-      "at": "2026-11-16T02:58:24Z",
-      "quote": "이거 제대로 너가 설계해서 누리 원 누리 마켓 둘다 전부 잘 돌아가게 만들어 클로드 코드 누리원 프로젝트에서 제대로 진행할 수 있게 / 승인 없이 모든 것들은 전부 진행",
-      "interpretation": "설계서의 P0(T1~T4)를 claude/unified-ops에서 구현·로컬 검증하고 커밋. P1은 P0 검증 뒤. push·PR은 저장소 규칙(CLAUDE.md)이 허용하는 claude/* 한정. main·codex/* 수정, 운영 DB 쓰기, 실결제, MARKET_MODE·LIVE_APPROVED 변경, 환경변수 값 읽기는 승인 범위 밖."
+      "at": "2026-11-30",
+      "quote": "누리원에서 여러 메일 계정 등록·한 번에 보기·메일 내용의 캘린더 자동 등록",
+      "interpretation": "assistant-1130(A1~A7, A7 운영 READY 완료)을 보존하고 mail-accounts-1130(M1~M4)을 추가한다. 실계정 연결·실제 일정 쓰기·발송·운영 DB 쓰기 금지 유지."
     },
-    "sourceTarget": "/Users/flare/Developer/엔에이치홀딩스/개발/NHHOLDINGS/claude-unified"
+    "previous": {
+      "updatedAt": "2026-11-16T02:58:24Z",
+      "branch": "claude/unified-ops",
+      "baselineHead": "cd1fcbc5b295ff8a2a0ce8bd9cc013da35461816",
+      "phase": "DESIGN_DONE_P0_READY",
+      "latestHumanSteering": {
+        "at": "2026-11-16T02:58:24Z",
+        "quote": "이거 제대로 너가 설계해서 누리 원 누리 마켓 둘다 전부 잘 돌아가게 만들어 클로드 코드 누리원 프로젝트에서 제대로 진행할 수 있게 / 승인 없이 모든 것들은 전부 진행",
+        "interpretation": "설계서의 P0(T1~T4)를 claude/unified-ops에서 구현·로컬 검증하고 커밋. P1은 P0 검증 뒤. push·PR은 저장소 규칙(CLAUDE.md)이 허용하는 claude/* 한정. main·codex/* 수정, 운영 DB 쓰기, 실결제, MARKET_MODE·LIVE_APPROVED 변경, 환경변수 값 읽기는 승인 범위 밖."
+      },
+      "sourceTarget": "/Users/flare/Developer/엔에이치홀딩스/개발/NHHOLDINGS/claude-unified"
+    }
   },
   "activeBatch": "mail-accounts-1130"
 }
