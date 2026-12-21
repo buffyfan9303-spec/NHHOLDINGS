@@ -68,7 +68,7 @@ button:disabled {opacity:.55;cursor:default}
   position:fixed;inset:auto 0 0;width:min(100%,480px);max-width:none;max-height:calc(100dvh - 18px);
   margin:0 auto;padding:14px 16px calc(16px + env(safe-area-inset-bottom));
   border:1px solid var(--line);border-radius:16px 16px 0 0;background:var(--surface);color:var(--ink);
-  overflow:auto;overscroll-behavior:contain;
+  overflow:auto;overscroll-behavior:contain;z-index:20;
 }
 #personal-menu::backdrop {background:rgb(11 18 16 / .52)}
 html:has(#personal-menu[open]) {overflow:hidden}
@@ -130,6 +130,7 @@ h2 {font-size:17px}
 .personal-message {margin:8px 0 13px;color:var(--muted)}
 .personal-message:empty {display:none}
 .personal-empty {margin:12px 0 0;color:var(--muted);font-size:14px}
+.personal-more-rows {margin:6px 0 0;color:var(--muted);font-size:12px}
 .personal-list {list-style:none;margin:9px 0 0;padding:0}
 .personal-row {display:flex;align-items:flex-start;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}
 .personal-row:last-child {border-bottom:0;padding-bottom:1px}
@@ -203,6 +204,16 @@ h2 {font-size:17px}
     }
     :is(#personal-editor,.auto-dialog)[open]::backdrop {opacity:1;pointer-events:auto;animation:none}
     @starting-style {:is(#personal-editor,.auto-dialog)[open]::backdrop {opacity:0}}
+    /* 더보기 시트: 들어올 때는 기존 220ms, 나갈 때는 짧게. */
+    #personal-menu {
+      opacity:0;transform:translateY(12px);pointer-events:none;
+      transition:opacity 160ms var(--arrive),transform 180ms var(--arrive),display 180ms allow-discrete,overlay 180ms allow-discrete;
+    }
+    #personal-menu[open] {opacity:1;transform:none;pointer-events:auto;animation:none;transition-duration:220ms}
+    @starting-style {#personal-menu[open] {opacity:0;transform:translateY(18px)}}
+    #personal-menu::backdrop {opacity:0;pointer-events:none;transition:opacity 160ms ease,display 180ms allow-discrete,overlay 180ms allow-discrete}
+    #personal-menu[open]::backdrop {opacity:1;pointer-events:auto;animation:none}
+    @starting-style {#personal-menu[open]::backdrop {opacity:0}}
   }
 }
 @media(max-width:900px) {
@@ -315,7 +326,7 @@ h2 {font-size:17px}
   .personal-week-head .personal-planning-actions{flex:1 1 100%}
   .personal-week-head .personal-planning-actions .btn{flex:1 1 0;min-width:0;padding-inline:6px}
 }
-#personal-search-form select,#personal-item-project{
+#personal-search-form select,#personal-item-project,.personal-site-fields select,#personal-revenue-category{
   appearance:none;padding-inline-end:36px;
   background-image:linear-gradient(45deg,transparent 42%,var(--muted) 43% 59%,transparent 60%),
                    linear-gradient(-45deg,transparent 42%,var(--muted) 43% 59%,transparent 60%);
@@ -340,3 +351,10 @@ h2 {font-size:17px}
 .personal-home-create-empty{display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;margin-top:4px;word-break:keep-all;overflow-wrap:anywhere}
 .personal-home-create-empty .personal-link{font-size:14px}
 @media(max-width:680px){.personal-home-create-card{padding:9px 10px}}
+/* 휴대폰: 목록을 불러오는 동안 자리를 잡아 두어 아래 버튼이 갑자기 밀리지 않게 한다. 불러오기가 끝나면(빈 목록·실패 포함) 바로 원래 높이로 돌아간다.
+   그동안 비어 있는 계정 칸은 제목만 있으므로 숨기고, 내용이 도착할 때 함께 보인다. */
+@media(max-width:680px) {
+  :is(#personal-mail-root,#personal-social-root) .personal-automation[aria-busy="true"]:has([data-auto-items]:empty) .auto-work {min-height:320px}
+  :is(#personal-mail-root,#personal-social-root) .personal-automation[aria-busy="true"] .auto-connections:has([data-auto-accounts]:empty) {visibility:hidden;min-height:170px}
+  #personal-resume[data-loading][hidden] {display:block!important;visibility:hidden;min-height:150px}
+}

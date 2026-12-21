@@ -86,6 +86,7 @@
   const painters = new Map();
   const savedMail = new Set();
   let approvals = [], approvalsError = false;
+  let pending = null;
 
   function h(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -202,7 +203,7 @@
     if (!found) return {known: false, connected: false, configured: false};
     const config = String(found.config ?? '').trim().toLowerCase();
     return {
-      known: true, connected: found.connected === true,
+      known: true, connected: found.connected === true && found.expired !== true, expired: found.expired === true,
       configured: provider.kind === 'oauth' ? config !== '' && !['missing', 'none', 'unconfigured', 'false', '0'].includes(config) : true,
     };
   }
@@ -214,12 +215,14 @@
     const s = state(provider);
     if (!s.known) return 3;
     if (s.connected) return 0;
+    if (s.expired) return 1;
     return provider.kind === 'oauth' && s.configured ? 1 : 2;
   }
   function statusOf(provider) {
     const s = state(provider);
     if (!s.known) return badge('확인 불가', 'warn');
     if (s.connected) return badge('연결됨', 'ok');
+    if (s.expired) return badge('다시 연결 필요', 'warn');
     if (provider.kind === 'oauth' && s.configured) return badge('계정 연결 필요', 'idle');
     return badge('설정 필요', 'warn');
   }
@@ -322,8 +325,8 @@
     return form;
   }
 
-  function authorizeButton(provider) {
-    const button = h('button', {type: 'button', class: 'btn primary', text: '계정 연결'});
+  function authorizeButton(provider, text = '계정 연결') {
+    const button = h('button', {type: 'button', class: 'btn primary', text});
     button.addEventListener('click', () => void run(provider.id, '승인 주소를 받는 중입니다…', async () => {
       const result = await call({action: 'authorize', provider: provider.id});
       const url = safeHttps(result.url);
@@ -423,6 +426,11 @@
       return button;
     };
     const dismissed = row => row.state === 'failed' && row.failure?.code === 'dismissed';
+    // 서버가 같은 일정으로 스스로 다시 시도할 시각. 지났으면 다음 실행을 기다리는 중이다.
+    const autoRetry = row => {
+      const at = row.state === 'failed' || row.state === 'uncertain' ? Date.parse(row.failure?.autoRetryAt) : NaN;
+      return Number.isNaN(at) ? null : p(at > Date.now() ? '자동 재시도 예정: ' + when(row.failure.autoRetryAt) : '곧 자동으로 다시 시도합니다.', 'cw-note');
+    };
     const retryButton = row => {
       const uncertain = row.state === 'uncertain';
       const button = h('button', {type: 'button', class: 'btn', text: uncertain ? '등록 여부 다시 확인' : '같은 일정으로 다시 시도',
@@ -451,6 +459,7 @@
       return h('div', {class: 'cw-callout', role: 'alert'},
         h('strong', {text: row.state === 'uncertain' ? '등록 여부를 확인하지 못했습니다' : '캘린더에 등록되지 않았습니다'}),
         p(clip(row.failure?.message || '등록 완료로 처리하지 않았습니다. 캘린더를 직접 확인해 주세요.', 240)),
+        autoRetry(row),
         row.state === 'uncertain' || row.failure?.retryable
           ? h('div', {class: 'cw-actions'}, retryButton(row), canDismiss(row) ? dismissButton(row) : null) : null);
     };
@@ -476,9 +485,10 @@
         const detail = [when(row.start), sourceLine(row.source)].filter(Boolean).join(' · ');
         const retry = row.state === 'uncertain' || row.state === 'failed' && row.failure?.retryable;
         return h('li', null, h('div', {class: 'cw-row-text'}, h('strong', {text: show(row.title, 120)}), h('small', {text: detail}),
-          row.state === 'failed' || row.state === 'uncertain' ? p(clip(row.failure?.message, 200), 'cw-note') : null),
+          row.state === 'failed' || row.state === 'uncertain' ? p(clip(row.failure?.message, 200), 'cw-note') : null, autoRetry(row)),
           h('div', {class: 'cw-row-actions'}, badge(label, tone), retry ? retryButton(row) : null, canDismiss(row) ? dismissButton(row) : null));
       }));
+      if (!approvalsError) append(history, moreNote(approvals.length, 8, 'Google Calendar에서 확인'));
     };
     painters.set(provider.id, paint);
     const invalidate = () => { if (proposals.delete(provider.id)) { paint(); say(provider.id, '조건이 바뀌어 이전 제안을 지웠습니다. 다시 제안을 만들어 주세요.'); } };
@@ -505,6 +515,8 @@
     return wrap;
   }
 
+  const moreNote = (total, shown, where) => total > shown ? p(shown + '건까지 보입니다 · ' + (total - shown) + '건 더 있음' + (where ? ' (' + where + ')' : ''), 'cw-note') : null;
+  const append = (node, ...items) => node.append(...items.filter(Boolean));
   function resultList(items, render) {
     return h('ul', {class: 'cw-list'}, items.map(render));
   }
@@ -529,7 +541,7 @@
   function gmailPanel(provider) {
     const out = h('div', {class: 'cw-out', 'aria-live': 'polite'});
     const draft = gmailDraft(provider);
-    let editing = null;
+    let editing = pending?.mail?.id ?? null;
     const calendarReady = () => services.get('calendar')?.connected === true;
     // 메일에서 읽은 값은 제안일 뿐이다. 제목·연락·기한·출처를 직접 확인하고 고친 뒤 저장한다.
     const taskEditor = mail => {
@@ -621,6 +633,7 @@
           h('small', {text: show(mail.from, 100)}), p(clip(mail.snippet, 200), 'cw-snippet')),
           h('div', {class: 'cw-row-actions'}, task, reply), editing === mail.id && !done ? taskEditor(mail) : null);
       }));
+      append(out, moreNote(data.length, 20, 'Gmail에서 확인'));
     };
     paint();
     return h('div', {class: 'cw-work'},
@@ -692,7 +705,7 @@
   function table(headers, rows) {
     return h('div', {class: 'cw-table'}, h('table', null,
       h('thead', null, h('tr', null, headers.map(text => h('th', {scope: 'col', text})))),
-      h('tbody', null, rows.slice(0, 20).map(row => h('tr', null, row.map(cell => h('td', {text: cell})))))));
+      h('tbody', null, rows.slice(0, 20).map(row => h('tr', null, row.map(cell => h('td', {text: cell})))))), moreNote(rows.length, 20));
   }
 
   function notionPanel(provider) {
@@ -702,6 +715,7 @@
       out.replaceChildren();
       if (!data || !Array.isArray(data.blocks)) return;
       out.append(data.blocks.length ? h('ul', {class: 'cw-list cw-blocks'}, data.blocks.slice(0, 60).map(block => h('li', null, p(clip(block, 400))))) : p('표시할 블록이 없습니다.', 'cw-empty'));
+      append(out, moreNote(data.blocks.length, 60, 'Notion에서 확인'));
     };
     const project=projectPicker('cw-notion-project','참고 자료를 저장할 프로젝트');
     const save=h('button',{type:'button',class:'btn',text:'프로젝트 메모에 저장'});
@@ -731,8 +745,8 @@
       out.replaceChildren();
       if (!data || typeof data !== 'object') return;
       const runs = Array.isArray(data.runs) ? data.runs : [], pulls = Array.isArray(data.pulls) ? data.pulls : [];
-      out.append(h('h4', {text: '최근 워크플로 실행'}), runs.length ? h('ul', {class: 'cw-list'}, runs.slice(0, 15).map(row => entry(row.name, row.status, row.url))) : p('실행 기록이 없습니다.', 'cw-empty'),
-        h('h4', {text: '열린 풀 리퀘스트'}), pulls.length ? h('ul', {class: 'cw-list'}, pulls.slice(0, 15).map(row => entry(row.title, '', row.url))) : p('열린 풀 리퀘스트가 없습니다.', 'cw-empty'));
+      out.append(h('h4', {text: '최근 워크플로 실행'}), runs.length ? h('ul', {class: 'cw-list'}, runs.slice(0, 15).map(row => entry(row.name, row.status, row.url))) : p('실행 기록이 없습니다.', 'cw-empty'));
+      append(out, moreNote(runs.length, 15, 'GitHub에서 확인'), h('h4', {text: '열린 풀 리퀘스트'}), pulls.length ? h('ul', {class: 'cw-list'}, pulls.slice(0, 15).map(row => entry(row.title, '', row.url))) : p('열린 풀 리퀘스트가 없습니다.', 'cw-empty'), moreNote(pulls.length, 15, 'GitHub에서 확인'));
     };
     paint();
     return h('div', {class: 'cw-work'}, h('div', {class: 'cw-actions'}, readButton(provider, '저장소 상태 불러오기', paint)), out);
@@ -765,6 +779,12 @@
       body.append(PANELS[provider.id](provider));
       if (provider.kind === 'oauth') body.append(configureForm(provider, false));
       body.append(guide(provider), disconnectControl(provider));
+    } else if (s.expired) {
+      const oauth = provider.kind === 'oauth' && s.configured;
+      body.append(h('div', {class: 'cw-callout', role: 'status'}, h('strong', {text: '연결이 만료되었습니다'}),
+        p(provider.name + ' 접근 권한이 만료되거나 해제되어 자동 작업을 멈췄습니다. 다시 연결하면 이어서 쓸 수 있습니다.'),
+        oauth ? h('div', {class: 'cw-actions'}, authorizeButton(provider, '다시 연결')) : null));
+      body.append(provider.kind === 'oauth' ? configureForm(provider, !oauth) : tokenForm(provider), guide(provider), disconnectControl(provider));
     } else if (provider.kind === 'oauth' && !s.configured) {
       body.append(h('div', {class: 'cw-callout'}, h('strong', {text: '먼저 앱 설정이 필요합니다'}),
         p(provider.name + ' 연결에 쓸 클라이언트 정보가 아직 저장되지 않았습니다. 아래 안내대로 앱을 만들고 정보를 저장하면 ‘계정 연결’이 열립니다.')),
@@ -877,6 +897,27 @@
       : {text: (name ? name + ' ' : '') + '연결에 실패했습니다. 승인 화면에서 취소했거나, 앱 정보(클라이언트 ID·비밀번호)나 콜백 주소가 서비스 앱 설정과 다른지 확인한 뒤 다시 시도해 주세요.', error: true};
   }
 
+  // 탭을 떠나는 순간의 입력(답장 본문, 할 일 저장 내용, 날짜 선택 등)을 소유자 ID와 함께 메모리에만 두었다가, 같은 계정으로
+  // 연결 상태를 다시 읽은 뒤 되살린다. 비밀번호·토큰 칸은 personal.js의 보관함이 읽지 않는다. pending은 아직 못 되살린 입력이다.
+  function keepDrafts() {
+    const drafts = window.NuriPersonalDrafts;
+    if (!drafts || !owner) return;
+    if (!loaded || loadError) { if (pending) drafts.keep(owner, 'connectors', pending); return; }
+    const id = root.querySelector('.cw-task-editor') && root.querySelector('[data-mail-open][aria-expanded="true"]')?.dataset.mailOpen;
+    const mail = id ? results.get('gmail')?.find(row => row.id === id) ?? null : null;
+    drafts.keep(owner, 'connectors', {openId, mail, sending: busy, fields: drafts.capture(root)});
+  }
+  function restoreDrafts() {
+    const drafts = window.NuriPersonalDrafts, kept = pending;
+    if (!kept || !drafts || !alive() || !loaded || loadError) return;
+    pending = null;
+    drafts.drop('connectors');
+    appliedService = requestedService();
+    drafts.apply(root, kept.fields);
+    if (kept.sending && cards.has(kept.openId)) say(kept.openId, '요청 결과를 확인하지 못했습니다. 이미 처리됐는지 확인한 뒤 다시 시도해 주세요.', true);
+    drafts.settle();
+  }
+
   async function mount() {
     const account = window.NuriPersonalAccount;
     if (!root || !account) return;
@@ -891,6 +932,9 @@
     notice = readReturn();
     appliedService = '';
     loaded = false; loadError = '';
+    pending = returnId ? null : window.NuriPersonalDrafts?.peek(owner, 'connectors') ?? null;
+    openId = pending?.openId ?? null;
+    if (pending?.mail) results.set('gmail', [pending.mail]);
     paintAll();
     lock(true);
     try {
@@ -902,11 +946,14 @@
     } finally {
       if (alive()) lock(false);
     }
+    restoreDrafts();
     if (alive() && returnId && cards.has(returnId)) { focusCard(returnId); appliedService = requestedService(); returnId = null; }
     else applyService();
   }
 
   function suspend() {
+    keepDrafts();
+    pending = null;
     controller?.abort();
     controller = null; owner = null; appliedService = ''; busy = false; loaded = false; loadError = ''; notice = null; openId = null; returnId = null;
     services = new Map(); callback = ''; serverTasks = []; projects = [];
@@ -927,7 +974,7 @@
         if (!alive() || error?.name === 'AbortError') return;
         loadError = error.message || '연결 상태를 불러오지 못했습니다.';
         paintAll();
-      }).finally(() => { if (alive()) lock(false); });
+      }).finally(() => { if (alive()) { lock(false); restoreDrafts(); } });
     });
     root.addEventListener('focusin', event => {
       if (event.target.matches?.('[data-task-select]') && !busy) fillTasks(event.target);
