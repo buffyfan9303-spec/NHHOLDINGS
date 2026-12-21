@@ -105,6 +105,7 @@
 .personal-ai-text :is(h3,h4,h5,h6) {margin:10px 0 0;color:var(--ink);font-size:14px;font-weight:700;line-height:1.45}
 .personal-ai-text :is(h3,h4) {font-size:15px}
 .personal-ai-text :is(ul,ol) {margin:4px 0 0;padding-inline-start:1.5em}
+.personal-ai-text>ul {list-style:disc}
 .personal-ai-text li {margin-top:2px;white-space:pre-wrap}
 .personal-ai-text code {padding:1px 4px;border-radius:4px;background:var(--inset);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
 .personal-ai-text pre {margin:6px 0 0;padding:9px 11px;border-radius:7px;background:var(--inset);overflow-x:auto}

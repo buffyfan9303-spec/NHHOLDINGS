@@ -192,5 +192,50 @@ engines(async(browser,engine)=>{
     await page.getByText('20건까지 보입니다 · 3건 더 있음').waitFor();
     await context.close();
   }
+  // K. 이미 Google에 등록한 일정은 ‘추가’ 대신 ‘열기’. 조회 실패·이전 서버 응답이면 지금처럼 ‘추가’.
+  for(const mode of ['links','fail','old']){
+    const items=['열기 일정','주소 없는 일정','수상한 주소 일정','새 일정'].map((title,index)=>item(index+1,'schedule',title,{dueOn:day(0),dueTime:'1'+index+':00'}));
+    const state={items,on:{'GET /api/personal/connectors':(input,json,route,url)=>url.searchParams.get('view')!=='calendar-links'?false:
+      mode==='fail'?json({error:'x'},503):mode==='old'?json({services:[]}):
+      json({links:[{itemId:items[0].id,start:'',end:'',link:'https://www.google.com/calendar/event?eid=a'},{itemId:items[1].id,link:null},{itemId:items[2].id,link:'https://evil.example.invalid/'}]})}};
+    const {context,page,errors}=await open(browser,state,{hash:'#schedule'});
+    const row=title=>page.locator('#personal-day-events li',{hasText:title});
+    await row('새 일정').waitFor();
+    if(mode==='links'){
+      const link=row('열기 일정').getByRole('link',{name:/Google Calendar에서 열기/});
+      await link.waitFor();
+      assert.equal(await link.getAttribute('href'),'https://www.google.com/calendar/event?eid=a');
+      assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+      assert.ok((await link.boundingBox()).height>=43.5);
+      for(const title of ['주소 없는 일정','수상한 주소 일정']){assert.equal(await row(title).locator('.personal-calendar-link').count(),0);assert.match(await row(title).innerText(),/Google Calendar에 등록됨/);}
+      assert.equal(await row('열기 일정').getByText('Google Calendar에 추가').count(),0);
+    } else await pause(200);
+    assert.equal(await row('새 일정').getByRole('link',{name:/Google Calendar에 추가/}).count(),1);
+    if(mode!=='links')assert.equal(await page.locator('#personal-day-events .personal-calendar-link').count(),4);
+    // 숨기면 등록 정보도 지워지고, 돌아오면 다시 조회한다.
+    await visibility(page,'hidden');await visibility(page,'visible');
+    if(mode==='links')await row('열기 일정').getByRole('link',{name:/에서 열기/}).waitFor();
+    assert.deepEqual(errors,[]);
+    await context.close();
+  }
+  // K-2. 만료된 연결은 ‘연결됨’이 아니라 다시 연결 안내, 자동 재시도 예정 시각은 그대로 알린다.
+  {
+    const next=new Date(Date.now()+15*60_000).toISOString();
+    const approvals=[{id:'ap1',title:'납품 미팅',start:new Date(Date.now()+86400_000).toISOString(),end:new Date(Date.now()+90000_000).toISOString(),state:'failed',source:null,receipt:null,
+      failure:{code:'unreachable',message:'Google Calendar에 연결하지 못해 등록하지 않았습니다.',retryable:true,autoRetryAt:next}}];
+    const {context,page,errors}=await open(browser,{approvals,connected:['calendar'],services:{gmail:{connected:false,expired:true,config:'fixture'},notion:{connected:false,expired:true}}},{hash:'#connector-workflow?service=gmail'});
+    const gmail=page.locator('.cw-item[data-provider=gmail]');
+    await gmail.getByRole('button',{name:'다시 연결'}).waitFor({state:'visible'});
+    assert.match(await gmail.locator('summary').first().innerText(),/다시 연결 필요/);
+    assert.ok(!(await gmail.innerText()).includes('연결됨'));
+    await page.locator('.cw-item[data-provider=notion]>summary').click();
+    await page.locator('#cw-notion-token').waitFor({state:'visible'});
+    await page.locator('.cw-item[data-provider=calendar]>summary').click();
+    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(next)).split(':')[1];
+    assert.match(await page.locator('.cw-item[data-provider=calendar] .cw-history').innerText(),new RegExp('자동 재시도 예정: .*'+time));
+    assert.deepEqual(errors,[]);
+    if(process.env.NURI_FIXES_SHOTS)for(const id of ['calendar','gmail']){await page.locator('.cw-item[data-provider='+id+']').evaluate(node=>{node.open=true;});await pause(300);await page.screenshot({path:process.env.NURI_FIXES_SHOTS+'/after-connector-'+id+'-'+engine+'.png',fullPage:true});}
+    await context.close();
+  }
   console.log(engine,'personal screen fixes passed');
 }).catch(error=>{console.error(error);process.exitCode=1;});

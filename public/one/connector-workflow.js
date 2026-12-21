@@ -203,7 +203,7 @@
     if (!found) return {known: false, connected: false, configured: false};
     const config = String(found.config ?? '').trim().toLowerCase();
     return {
-      known: true, connected: found.connected === true,
+      known: true, connected: found.connected === true && found.expired !== true, expired: found.expired === true,
       configured: provider.kind === 'oauth' ? config !== '' && !['missing', 'none', 'unconfigured', 'false', '0'].includes(config) : true,
     };
   }
@@ -215,12 +215,14 @@
     const s = state(provider);
     if (!s.known) return 3;
     if (s.connected) return 0;
+    if (s.expired) return 1;
     return provider.kind === 'oauth' && s.configured ? 1 : 2;
   }
   function statusOf(provider) {
     const s = state(provider);
     if (!s.known) return badge('확인 불가', 'warn');
     if (s.connected) return badge('연결됨', 'ok');
+    if (s.expired) return badge('다시 연결 필요', 'warn');
     if (provider.kind === 'oauth' && s.configured) return badge('계정 연결 필요', 'idle');
     return badge('설정 필요', 'warn');
   }
@@ -323,8 +325,8 @@
     return form;
   }
 
-  function authorizeButton(provider) {
-    const button = h('button', {type: 'button', class: 'btn primary', text: '계정 연결'});
+  function authorizeButton(provider, text = '계정 연결') {
+    const button = h('button', {type: 'button', class: 'btn primary', text});
     button.addEventListener('click', () => void run(provider.id, '승인 주소를 받는 중입니다…', async () => {
       const result = await call({action: 'authorize', provider: provider.id});
       const url = safeHttps(result.url);
@@ -424,6 +426,11 @@
       return button;
     };
     const dismissed = row => row.state === 'failed' && row.failure?.code === 'dismissed';
+    // 서버가 같은 일정으로 스스로 다시 시도할 시각. 지났으면 다음 실행을 기다리는 중이다.
+    const autoRetry = row => {
+      const at = row.state === 'failed' || row.state === 'uncertain' ? Date.parse(row.failure?.autoRetryAt) : NaN;
+      return Number.isNaN(at) ? null : p(at > Date.now() ? '자동 재시도 예정: ' + when(row.failure.autoRetryAt) : '곧 자동으로 다시 시도합니다.', 'cw-note');
+    };
     const retryButton = row => {
       const uncertain = row.state === 'uncertain';
       const button = h('button', {type: 'button', class: 'btn', text: uncertain ? '등록 여부 다시 확인' : '같은 일정으로 다시 시도',
@@ -452,6 +459,7 @@
       return h('div', {class: 'cw-callout', role: 'alert'},
         h('strong', {text: row.state === 'uncertain' ? '등록 여부를 확인하지 못했습니다' : '캘린더에 등록되지 않았습니다'}),
         p(clip(row.failure?.message || '등록 완료로 처리하지 않았습니다. 캘린더를 직접 확인해 주세요.', 240)),
+        autoRetry(row),
         row.state === 'uncertain' || row.failure?.retryable
           ? h('div', {class: 'cw-actions'}, retryButton(row), canDismiss(row) ? dismissButton(row) : null) : null);
     };
@@ -477,7 +485,7 @@
         const detail = [when(row.start), sourceLine(row.source)].filter(Boolean).join(' · ');
         const retry = row.state === 'uncertain' || row.state === 'failed' && row.failure?.retryable;
         return h('li', null, h('div', {class: 'cw-row-text'}, h('strong', {text: show(row.title, 120)}), h('small', {text: detail}),
-          row.state === 'failed' || row.state === 'uncertain' ? p(clip(row.failure?.message, 200), 'cw-note') : null),
+          row.state === 'failed' || row.state === 'uncertain' ? p(clip(row.failure?.message, 200), 'cw-note') : null, autoRetry(row)),
           h('div', {class: 'cw-row-actions'}, badge(label, tone), retry ? retryButton(row) : null, canDismiss(row) ? dismissButton(row) : null));
       }));
       if (!approvalsError) append(history, moreNote(approvals.length, 8, 'Google Calendar에서 확인'));
@@ -771,6 +779,12 @@
       body.append(PANELS[provider.id](provider));
       if (provider.kind === 'oauth') body.append(configureForm(provider, false));
       body.append(guide(provider), disconnectControl(provider));
+    } else if (s.expired) {
+      const oauth = provider.kind === 'oauth' && s.configured;
+      body.append(h('div', {class: 'cw-callout', role: 'status'}, h('strong', {text: '연결이 만료되었습니다'}),
+        p(provider.name + ' 접근 권한이 만료되거나 해제되어 자동 작업을 멈췄습니다. 다시 연결하면 이어서 쓸 수 있습니다.'),
+        oauth ? h('div', {class: 'cw-actions'}, authorizeButton(provider, '다시 연결')) : null));
+      body.append(provider.kind === 'oauth' ? configureForm(provider, !oauth) : tokenForm(provider), guide(provider), disconnectControl(provider));
     } else if (provider.kind === 'oauth' && !s.configured) {
       body.append(h('div', {class: 'cw-callout'}, h('strong', {text: '먼저 앱 설정이 필요합니다'}),
         p(provider.name + ' 연결에 쓸 클라이언트 정보가 아직 저장되지 않았습니다. 아래 안내대로 앱을 만들고 정보를 저장하면 ‘계정 연결’이 열립니다.')),

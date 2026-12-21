@@ -438,7 +438,29 @@
     }
     return result;
   }
+  // 승인해서 Google에 이미 등록한 일정(itemId → 링크). 못 읽으면 비워 두고 지금처럼 ‘추가’ 링크를 보인다.
+  let calendarLinks = new Map(), calendarLinksRead = null;
+  async function loadCalendarLinks() {
+    if(!ready||!accountId||view!=='schedule')return;
+    calendarLinksRead?.abort();
+    const owner = accountId, read = calendarLinksRead = new AbortController();
+    try {
+      const response = await fetch('/api/personal/connectors?view=calendar-links',{cache:'no-store',signal:read.signal,headers:{'X-Personal-Account':owner}});
+      const result = response.ok ? await response.json() : null;
+      if(calendarLinksRead!==read||read.signal.aborted||owner!==accountId||!ready)return;
+      const had = calendarLinks.size;
+      calendarLinks = new Map((Array.isArray(result?.links)?result.links:[]).filter(row=>typeof row?.itemId==='string').map(row=>[row.itemId,row.link]));
+      if(had||calendarLinks.size)paintWeek();
+    } catch {} finally {if(calendarLinksRead===read)calendarLinksRead=null;}
+  }
+  function clearCalendarLinks() {calendarLinksRead?.abort();calendarLinksRead=null;calendarLinks=new Map();}
   function calendarAction(item) {
+    if(calendarLinks.has(item.id)){
+      const link = safeLink(calendarLinks.get(item.id));
+      return link&&/^(www|calendar)\.google\.com$/.test(new URL(link).hostname)?'<a class="personal-calendar-link" href="'+esc(link)+
+        '" target="_blank" rel="noopener noreferrer" aria-label="'+esc(item.title+' Google Calendar에서 열기')+'">Google Calendar에서 열기</a>':
+        '<small>Google Calendar에 등록됨</small>';
+    }
     const base = 'https://calendar.google.com/calendar/render';
     const start = item.dueTime ? calendarStamp(item.dueOn+'T'+item.dueTime+':00+09:00') : item.dueOn.replaceAll('-','');
     // The workspace stores a start time. Calendar drafts use a 30-minute default.
@@ -490,6 +512,7 @@
   function googlePaint(connectors) {
     el('personal-feed-google').textContent = !connectors||typeof connectors.connected!=='boolean'?
       'Google Calendar 연결 상태를 확인하지 못했어요. 일정 옆 ‘Google Calendar에 추가’는 계속 쓸 수 있습니다.':
+      connectors.expired===true?'Google Calendar 연결이 만료되었습니다. 아래 연결 화면에서 다시 연결해 주세요.':
       connectors.connected?'Google Calendar가 연결돼 있습니다. 아래 연결 화면에서 요청을 승인하세요.':
       'Google Calendar가 아직 연결되지 않았어요. 연결하지 않아도 일정 옆 ‘Google Calendar에 추가’는 쓸 수 있습니다.';
   }
@@ -660,7 +683,7 @@
     }
     if(ready){
       paintItems();
-      if(view==='schedule')void loadWeek();
+      if(view==='schedule'){void loadWeek();void loadCalendarLinks();}
     }
     if(view==='home'&&ready){void window.NuriWorkbench?.loadHome();void loadHomeCreate();}
     if(view==='workbench'&&ready)void window.NuriWorkbench.mount();
@@ -1012,6 +1035,7 @@
     checkNumber++;
     activeCheck?.abort();
     weekRead?.controller.abort();weekRead=null;weekAgenda=null;
+    clearCalendarLinks();
     feedClear();
     el('personal-week-status').textContent='';
     el('personal-search-results').replaceChildren();
