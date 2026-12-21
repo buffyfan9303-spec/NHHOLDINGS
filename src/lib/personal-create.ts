@@ -397,11 +397,14 @@ function view(id:string,data:Creation){
     // 지시에 없어 적용하지 않은 변경. 값은 서버에만 두고 화면에는 이름과 위치만 준다.
     held:data.status==='ready'&&data.content?(data.held??[]).map(({label,path})=>({label,path})):[]};
 }
+// 화면에 줄 때 필요 없는 큰 값(HTML)은 읽지 않는다. 목록은 내용(JSON)도 있는지만 본다.
+const light="data-'html'";
+const summary="(data-'html'-'content')||jsonb_build_object('content',CASE WHEN jsonb_typeof(data->'content')='object' THEN '{}'::jsonb ELSE NULL END)";
 const docId=(actor:string,id:string)=>actor+':'+id;
 
 export async function listCreations(actor:string){
   const {rows}=await pool().query<{id:string;data:Creation}>(
-    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind='"+kind+"' AND id LIKE $1||':%' AND data->>'ownerId'=$1 ORDER BY updated DESC LIMIT 60",[actor]);
+    "SELECT id,"+summary+" AS data FROM nh_documents WHERE workspace='live' AND kind='"+kind+"' AND id LIKE $1||':%' AND data->>'ownerId'=$1 ORDER BY updated DESC LIMIT 60",[actor]);
   const providers=await listPersonalAIProviders(actor).then(r=>r.providers.filter(p=>p.configured).map(p=>({id:p.id,name:p.name,model:p.model}))).catch(()=>[]);
   return {kinds:createKinds,providers,creations:rows.map(row=>view(row.id.slice(actor.length+1),row.data))};
 }
@@ -499,7 +502,7 @@ async function claim(actor:string,id:string,record:Creation):Promise<{claimed:tr
   const key=docId(actor,id);
   const inserted=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3) ON CONFLICT DO NOTHING RETURNING id",[kind,key,JSON.stringify(record)]);
   if(inserted.rows.length)return {claimed:true,version:record.version};
-  const {rows}=await pool().query<{data:Creation;updated:Date}>("SELECT data,updated FROM nh_documents WHERE "+owned,[key,actor]);
+  const {rows}=await pool().query<{data:Creation;updated:Date}>("SELECT "+light+" AS data,updated FROM nh_documents WHERE "+owned,[key,actor]);
   const old=rows[0];
   if(!old)throw busy();
   if(old.data.fingerprint&&old.data.fingerprint!==record.fingerprint)throw reused();
@@ -517,7 +520,7 @@ const fingerprint=(parts:unknown[])=>createHash('sha256').update(JSON.stringify(
 
 async function revisionBase(actor:string,parentId:unknown){
   if(typeof parentId!=='string'||!uuidPattern.test(parentId))throw missing();
-  const {rows}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor,parentId),actor]);
+  const {rows}=await pool().query<{data:Creation}>("SELECT "+light+" AS data FROM nh_documents WHERE "+owned,[docId(actor,parentId),actor]);
   const parent=rows[0]?.data;
   if(!parent)throw new MarketError('고칠 원본을 찾을 수 없습니다. 목록을 새로고침해 주세요.',404);
   if(parent.status!=='ready')throw new MarketError('완성된 결과만 고쳐 만들 수 있습니다.',409);
@@ -535,7 +538,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   if(input.apply!==undefined&&(input.parentId===undefined||input.parentId===null||input.revert!==undefined))throw new MarketError('적용할 변경을 다시 골라 주세요.');
   if(input.parentId!==undefined&&input.parentId!==null&&input.revert===undefined&&input.apply===undefined){
     // 이미 끝난 고쳐 만들기 요청은 원본이 그 사이 지워졌어도 저장된 새 판을 돌려준다.
-    const {rows:done}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,input.requestId),actor.id]);
+    const {rows:done}=await pool().query<{data:Creation}>("SELECT "+summary+" AS data FROM nh_documents WHERE "+owned,[docId(actor.id,input.requestId),actor.id]);
     const same=done[0]?.data;
     if(same?.status==='ready'&&same.parentId===input.parentId&&typeof input.instruction==='string'&&same.instruction===input.instruction.trim())return view(input.requestId,same);
   }
@@ -559,7 +562,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
     if(!base.parent.parentId)throw new MarketError('처음 만든 결과에는 되돌릴 변경이 없습니다.',409);
     revertPaths=paths as string[];
     // 바로 앞 판은 기록을 만들기 전에 확인한다(없으면 실패 기록을 남기지 않고 거절).
-    const {rows}=await pool().query<{data:Creation}>("SELECT data FROM nh_documents WHERE "+owned,[docId(actor.id,base.parent.parentId),actor.id]);
+    const {rows}=await pool().query<{data:Creation}>("SELECT "+light+" AS data FROM nh_documents WHERE "+owned,[docId(actor.id,base.parent.parentId),actor.id]);
     previous=rows[0]?.data.content??null;
     if(!previous)throw new MarketError('바로 앞 판이 지워져 되돌릴 값을 찾을 수 없습니다.',409);
     const labels=revertPaths.map(p=>base.parent.changes?.[(base.parent.changePaths??[]).indexOf(p)]??p);
@@ -590,7 +593,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
   const finish=async(patch:Partial<Creation>)=>{
     const {rows}=await pool().query<{data:Creation}>(
       "UPDATE nh_documents SET data=data||$3::jsonb||jsonb_build_object('version',(data->>'version')::int+1),updated=clock_timestamp() WHERE "+owned+
-      " AND data->>'status'='running' AND data->>'version'=$4 RETURNING data",
+      " AND data->>'status'='running' AND data->>'version'=$4 RETURNING "+summary+" AS data",
       [key,actor.id,JSON.stringify({...patch,updatedAt:new Date().toISOString()}),String(runVersion)]);
     if(!rows[0])throw new MarketError('같은 요청을 다른 화면에서 이어서 만들었습니다. 목록을 새로고침해 주세요.',409);
     runVersion=rows[0].data.version;
@@ -703,7 +706,7 @@ export async function changeCreation(actor:Actor,input:Record<string,unknown>){
   if(input.action!=='share'&&input.action!=='unshare')throw new MarketError('요청을 확인해 주세요.');
   const patch=input.action==='share'?{token:randomBytes(24).toString('base64url'),expiresAt:new Date(Date.now()+shareDays*86400_000).toISOString()}:{token:null,expiresAt:null};
   const {rows}=await pool().query<{data:Creation}>(
-    "UPDATE nh_documents SET data=data||$3::jsonb||jsonb_build_object('version',$4::int+1),updated=clock_timestamp() WHERE "+owned+" AND data->>'version'=$4::text AND data->>'status'='ready' RETURNING data",
+    "UPDATE nh_documents SET data=data||$3::jsonb||jsonb_build_object('version',$4::int+1),updated=clock_timestamp() WHERE "+owned+" AND data->>'version'=$4::text AND data->>'status'='ready' RETURNING "+summary+" AS data",
     [key,actor.id,JSON.stringify({...patch,updatedAt:new Date().toISOString()}),input.version]);
   if(!rows[0])throw changed();
   return view(input.id,rows[0].data);
@@ -720,9 +723,15 @@ export const previewPolicy = [
 
 export async function previewByToken(token:string){
   if(!tokenPattern.test(token))return null;
-  const {rows}=await pool().query<{data:Creation}>(
-    "SELECT data FROM nh_documents WHERE workspace='live' AND kind='"+kind+"' AND data->>'token'=$1 AND data->>'status'='ready' LIMIT 1",[token]);
-  const data=rows[0]?.data;
-  if(!data||!data.expiresAt||Date.parse(data.expiresAt)<=Date.now())return null;
-  return data.html;
+  // 만든 사람이 지금도 개인 업무 공간을 쓸 수 있을 때만 연다: 운영자이거나 승인 상태여야 한다.
+  // 승인이 취소되면 바로 닫히고, 다시 승인되면 만료 전까지 다시 열린다(링크 자체는 지우지 않는다).
+  const operators=[[process.env.OPERATOR_USER_ID,process.env.OPERATOR_EMAIL],[process.env.SECOND_OPERATOR_USER_ID,process.env.SECOND_OPERATOR_EMAIL]]
+    .flatMap(([id,email])=>id&&email?.trim()?[id]:[]);
+  const {rows}=await pool().query<{html:string;expires:string|null}>(
+    "SELECT made.data->>'html' AS html,made.data->>'expiresAt' AS expires FROM nh_documents made WHERE made.workspace='live' AND made.kind='"+kind+"' AND made.data->>'token'=$1 AND made.data->>'status'='ready'"+
+    " AND (made.data->>'ownerId'=ANY($2::text[]) OR EXISTS(SELECT 1 FROM nh_documents access WHERE access.workspace='live' AND access.kind='access' AND access.id=made.data->>'ownerId'"+
+    " AND access.data->>'status'='approved' AND access.data->>'scope'='personal')) LIMIT 1",[token,operators]);
+  const found=rows[0];
+  if(!found?.expires||Date.parse(found.expires)<=Date.now())return null;
+  return found.html;
 }

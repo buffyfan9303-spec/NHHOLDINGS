@@ -118,7 +118,9 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
   try {
     await database.exec('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE nh_web;');
     await database.exec(await readFile('db/dashboard.sql','utf8'));
-    g.nhPool = {query:(sql:string,params:unknown[])=>database.query(sql,params)};
+    // big: 결과 HTML 전체가 실려 온 조회(필요 없는 큰 자료를 읽는지 본다).
+    const big:string[] = [];
+    g.nhPool = {query:async(sql:string,params:unknown[])=>{const out=await database.query(sql,params);if(JSON.stringify(out.rows).includes('<!DOCTYPE html>'))big.push(sql);return out;}};
     Object.assign(process.env,env);
     await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.friend.id,JSON.stringify({scope:'personal',status:'approved',email:users.friend.email})]);
     await database.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[users.viewer.id,JSON.stringify({scope:'business',status:'approved',email:users.viewer.email})]);
@@ -563,6 +565,23 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal(friendSame.status,'ready');
     assert.notEqual(friendSame.link,made.app.link);
     assert.equal((await json(await list(request('owner')))).creations.filter((c:{id:string})=>c.id===made.app.id).length,1);
+    // 10-1. 승인이 취소된 사용자의 시범 링크는 닫히고, 다시 승인되면 만료 전까지 열린다. 운영자 링크는 그대로다.
+    const accessTo = (patch:object) => database.query("UPDATE nh_documents SET data=data||$2::jsonb WHERE kind='access' AND id=$1",[users.friend.id,JSON.stringify(patch)]);
+    assert.equal((await open(friendSame.link)).status,200);
+    for (const patch of [{status:'revoked'},{status:'denied'},{status:'approved',scope:'business'}]) {
+      await accessTo(patch);
+      assert.equal((await open(friendSame.link)).status,404,JSON.stringify(patch));
+      assert.equal((await open(made.app.link)).status,200,'operator links stay open');
+    }
+    await accessTo({status:'approved',scope:'personal'});
+    assert.equal((await open(friendSame.link)).status,200,'re-approval reopens the link');
+    // 10-2. 목록은 결과 HTML을 읽지 않고, 시범 링크는 HTML 말고 다른 내용을 함께 읽지 않는다.
+    big.length = 0;
+    await json(await list(request('owner')));
+    assert.deepEqual(big,[],'list never loads result html');
+    await open(friendSame.link);
+    assert.equal(big.length,1);
+    assert.doesNotMatch(big[0],/SELECT data FROM|SELECT \w+\.data FROM/);
     const removed = await json(await act(request('owner',{action:'remove',id:made.app.id,version:made.app.version})));
     assert.deepEqual(removed,{removed:true});
     assert.equal((await open(made.app.link)).status,404);
