@@ -128,6 +128,11 @@ async function main(){
  assert.equal(notices.at(-1).title,'누리원 아침 요약');
  await event('notificationclick',{notification:{tag:notices.at(-1).tag,close(){}}});
  assert.equal(destinations.at(-1),'https://nuri.example.test/dashboard#overview');
+ await event('push',{data:{json:()=>({type:'ops-alert',stages:['mailRules']})}});
+ assert.equal(notices.at(-1).title,'누리원 자동 실행 확인');
+ assert(!JSON.stringify(notices.at(-1)).includes('mailRules'));
+ await event('notificationclick',{notification:{tag:notices.at(-1).tag,close(){}}});
+ assert.equal(destinations.at(-1),'https://nuri.example.test/dashboard#overview');
  console.log('Approval activity push passed: private payload, device ownership, deduplication, expiry, and approval navigation.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
