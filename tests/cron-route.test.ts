@@ -76,15 +76,15 @@ test('cron records causes, separates partial from failed, detects killed runs an
     saved=await state();
     assert.deepEqual([saved.streaks,saved.failures],[{},{}]);
 
-    // Item-level failures are reported as partial: the run stays green and nothing is alerted.
+    // A failed recurring task is our own database failing, so the stage fails and counts towards the alert.
     const id='00000000-0000-4000-8000-000000000001';
     await db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-workbench',$1,$2),('live','personal-recurring-task','00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002',$3)",
       [id,JSON.stringify({ownerId:id,projects:[{id:'p'}]}),JSON.stringify({ownerId:id,projectId:'p',active:true,nextOn:'2020-01-01',email:'a@example.invalid'})]);
     broken="kind='access'";
     result=await call();
-    assert.equal(result.status,200,JSON.stringify(result.body));
-    assert.deepEqual([result.body.ok,result.body.stages.recurringTasks,result.body.partial],[true,true,{recurringTasks:1}]);
-    assert.deepEqual((await state()).streaks,{});assert.equal(sent.length,1);
+    assert.equal(result.status,500,JSON.stringify(result.body));
+    assert.deepEqual([result.body.ok,result.body.stages.recurringTasks,result.body.partial],[false,false,{recurringTasks:1}]);
+    assert.deepEqual((await state()).streaks,{recurringTasks:{count:1}});assert.equal(sent.length,1);
     broken='';
     await db.query("DELETE FROM nh_documents WHERE kind='personal-recurring-task'");
 

@@ -87,7 +87,11 @@ export async function GET(req: NextRequest) {
         partial[name] = failed;
         console.warn('[cron]', JSON.stringify({stage: name, failed}));
       }
-      if (streaks) delete streaks[name];
+      // Recurring tasks touch only our own database, so a failed item is our fault: keep it a stage failure as before.
+      if (name === 'recurringTasks' && failed > 0) {
+        stages[name] = false;
+        if (streaks) streaks[name] = {...streaks[name], count: (streaks[name]?.count ?? 0) + 1};
+      } else if (streaks) delete streaks[name];
     });
     if (streaks) {
       delete streaks.execution;

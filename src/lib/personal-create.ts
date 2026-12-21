@@ -664,6 +664,7 @@ export async function createCreation(actor:Actor,input:Record<string,unknown>,si
     if(fixes.length)checks.push({id:'fixed',label:fixes.join(' '),ok:true,fixed:true});
     if(made?.fallback)checks.push({id:'fallback',label:made.fallback==='time'?'제한 시간이 다 되어 더 고치지 않고 직전 결과를 썼습니다.'
       :made.fallback==='error'?'AI 수정 요청이 응답하지 않아 직전 결과를 썼습니다.':'AI 수정 요청 결과가 형식 검증을 통과하지 못해 직전 결과를 썼습니다.',ok:false,warn:true});
+    if(applyPaths)checks.push({id:'jev',label:'적용한 값은 추가 AI 검수를 하지 않았습니다.',ok:true,skipped:true});
     if(review&&'skipped' in review)checks.push({id:'jev',label:review.skipped,ok:true,skipped:true});
     else if(review&&!review.findings.length)checks.push({id:'jev',label:'Jev 검수 통과(과장·가짜 후기·사칭·개인정보 요구·요청 일치)',ok:true});
     else if(review)for(const f of review.findings)checks.push({id:'jev-'+f.id,label:'Jev 확인 필요 · '+f.flag,ok:false,warn:true});

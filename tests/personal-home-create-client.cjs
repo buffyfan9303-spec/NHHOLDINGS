@@ -156,7 +156,7 @@ async function scenario(browser,name,width,colorScheme){
  {
   const {context,page,errors}=await fresh();
   const {log}=await open(page,{creations:[],fail:true});
-  await page.waitForResponse(r=>r.url().endsWith('/api/personal/create')).catch(()=>{});
+  for(let i=0;i<50&&log.createGets<1;i++)await page.waitForTimeout(100);
   await page.waitForTimeout(100);
   assert.equal(log.createGets,1);
   assert.equal(await page.locator('#personal-home-create').isHidden(),true,'nothing shown on failure');

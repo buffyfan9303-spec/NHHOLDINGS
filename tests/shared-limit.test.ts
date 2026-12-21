@@ -86,9 +86,14 @@ test('sign-in is also limited per account, so changing the caller address does n
     globalThis.fetch=async()=>new Response('{}',{status:400});
     const {POST}=await import('../src/app/api/auth/route');
     const attempt=async(n:number,email:string)=>(await POST(new NextRequest(origin+'/api/auth',{method:'POST',headers:{origin,'x-real-ip':'10.0.2.'+n},body:JSON.stringify({action:'login',portal:'market',email,password:'wrong-password-123'})}))).status;
-    for(let n=1;n<=10;n++)assert.notEqual(await attempt(n,'target@example.invalid'),429);
-    assert.equal(await attempt(11,'Target@example.invalid'),429);
-    assert.notEqual(await attempt(12,'other@example.invalid'),429);
+    // One caller is stopped after ten tries and cannot lock the account for anyone else.
+    for(let i=0;i<10;i++)assert.notEqual(await attempt(1,'target@example.invalid'),429);
+    for(let i=0;i<15;i++)assert.equal(await attempt(1,'Target@example.invalid'),429);
+    assert.notEqual(await attempt(2,'target@example.invalid'),429);
+    // Many callers together still hit the account ceiling (11 tries counted so far).
+    for(let n=3;n<=91;n++)assert.notEqual(await attempt(n,'target@example.invalid'),429);
+    assert.equal(await attempt(92,'target@example.invalid'),429);
+    assert.notEqual(await attempt(93,'other@example.invalid'),429);
   }finally{
     globalThis.fetch=previous.fetch;
     for(const [key,value] of [['DATABASE_URL',previous.url],['MARKET_ORIGIN',previous.origin],['SUPABASE_URL',previous.supabase]] as const)if(value===undefined)delete process.env[key];else process.env[key]=value;

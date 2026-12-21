@@ -19,8 +19,8 @@ export async function POST(req:NextRequest){try{
   }
  }
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MarketError(input.action==='login'?invalidLogin:'이메일을 확인해주세요.');
- // Per account as well as per address, so rotating IPs cannot keep guessing one password. The window is one minute.
- if(input.action==='login')await sharedLimit('auth-login-account:'+hash(email),10);
+ // Tight per account and caller; much looser per account alone, so rotating IPs is bounded without letting one caller lock the owner out.
+ if(input.action==='login'){await sharedLimit('auth-login-pair:'+hash(email)+':'+clientSource(req),10);await sharedLimit('auth-login-account:'+hash(email),100);}
  const signup=input.action==='signup',result=await authRequest(signup?'signup?redirect_to='+encodeURIComponent(marketOrigin()+(portal==='one'?'/login':'/nurimarket/login')):'token?grant_type=password',{email,password}),data=await result.json();
  if(!result.ok)throw new MarketError(signup?'회원가입 요청을 처리하지 못했습니다. 이메일 인증과 잠시 후 재시도를 확인해주세요.':invalidLogin,result.status===429?429:400);
  if(!data.access_token)return NextResponse.json({confirmation:true,message:'이메일의 인증 링크를 확인한 뒤 로그인해주세요.'});
