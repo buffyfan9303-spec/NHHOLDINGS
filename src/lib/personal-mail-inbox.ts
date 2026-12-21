@@ -4,7 +4,7 @@ import {pool} from '@/server/postgres.cjs';
 import {accessStatus, canUsePersonalWorkspace, identity} from './auth';
 import {canRunPersonalAutomation} from './personal-automation-access';
 import {calendarConnectionStatus, googleConnectorApp, oauthSession, holdMailRuleRetry, registerMailRuleEvent, relatedMailEvent, retryMailRuleEvents} from './personal-connectors';
-import {evaluateRule, maskEmail, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
+import {evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
   type AccountPage, type CalendarRule, type InboxMessage, type MailAccount} from './personal-mail-accounts';
 import {hash, MarketError, marketOrigin, seal, unseal} from './security';
 
@@ -244,7 +244,7 @@ type GmailMessage = {id?: unknown; threadId?: unknown; internalDate?: unknown; l
   payload?: {headers?: {name?: unknown; value?: unknown}[]}};
 
 async function readMessage(accessToken: string, id: string): Promise<InboxMessage | null> {
-  const query = '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date';
+  const query = '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Authentication-Results';
   const row = await googleJSON<GmailMessage>(gmailRoot + 'messages/' + enc(id) + query, accessToken);
   const internal = Number(row.internalDate);
   if (row.id !== id || !Number.isSafeInteger(internal) || internal <= 0) return null;
@@ -255,7 +255,7 @@ async function readMessage(accessToken: string, id: string): Promise<InboxMessag
   return {id, threadId: typeof row.threadId === 'string' ? row.threadId.slice(0, 64) : undefined, from: plain(sender, 2_000) + (sender.length > 2_000 ? ' <' : '') || '(보낸 사람 없음)',
     subject: plain(header('Subject'), 300) || '(제목 없음)', date: new Date(internal).toISOString(),
     labelIds: Array.isArray(row.labelIds) ? row.labelIds.filter((label): label is string => typeof label === 'string').slice(0, 50) : [],
-    snippet: snippetText(row.snippet)};
+    snippet: snippetText(row.snippet), ...(dmarcFailed(values('Authentication-Results')) ? {dmarcFailed: true} : {})};
 }
 
 async function listIds(accessToken: string, query: Record<string, string>) {
@@ -476,7 +476,7 @@ async function applyRule(owner: string, account: MailAccount, rule: CalendarRule
   const reviewed = await pool().query('SELECT 1 FROM nh_documents WHERE ' + scope, [reviewKind, owner + ':' + ('mail-rule:' + account.id + ':' + message.id).slice(0, 64), owner]);
   if (reviewed.rows.length) return true;
   // 보낸 사람을 확정하지 못한 메일은 기존 일정과 잇지 않는다.
-  if (decision.action === 'review' && decision.reason === 'sender-unclear') {await review(decision.reason); return true;}
+  if (decision.action === 'review' && (decision.reason === 'sender-unclear' || decision.reason === 'sender-unverified')) {await review(decision.reason); return true;}
   const notice = decision.action === 'skip' ? 'cancelled' : noticeKind(message.subject + '\n' + body);
   const related = await relatedMailEvent(owner, ruleEventKey(owner, account.id, message.id).key, {...mail, date: message.date}, !!notice, label);
   if (related.own) {

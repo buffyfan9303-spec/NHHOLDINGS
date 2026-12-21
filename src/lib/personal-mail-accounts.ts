@@ -34,7 +34,7 @@ export function removeAccount(registry: AccountRegistry, id: string): AccountReg
 
 export const publicAccount = ({subject, email, ...account}: MailAccount) => ({...account, address: maskEmail(email)});
 
-export type InboxMessage = {id: string; threadId?: string; from: string; subject: string; date: string; labelIds?: string[]; snippet?: string};
+export type InboxMessage = {id: string; threadId?: string; from: string; subject: string; date: string; labelIds?: string[]; snippet?: string; dmarcFailed?: boolean};
 export type AccountPage = {accountId: string; messages?: InboxMessage[]; nextPageToken?: string | null; error?: 'expired' | 'permission' | 'unreachable'};
 export type MergedMessage = InboxMessage & {key: string; accountId: string; link: string};
 
@@ -68,7 +68,7 @@ export type CalendarRule = {
 };
 export type RuleDecision =
   | {action: 'skip'; reason: 'disabled' | 'other-account' | 'before-activation' | 'not-matched' | 'excluded' | 'past'}
-  | {action: 'review'; reason: 'ambiguous' | 'no-date' | 'invalid-rule' | 'sender-unclear' | 'cancel-policy'}
+  | {action: 'review'; reason: 'ambiguous' | 'no-date' | 'invalid-rule' | 'sender-unclear' | 'sender-unverified' | 'cancel-policy'}
   | {action: 'create'; key: string; eventId: string; title: string; start: string; end: string; timeZone: string};
 
 const relative = /(내일|모레|다음\s?주|이번\s?주|오늘|tomorrow|next week|tonight)/i;
@@ -345,6 +345,13 @@ export function ruleEventKey(ownerId: string, accountId: string, messageId: stri
   return {key, eventId: 'nm' + key.slice(0, 40).replace(/[^0-9a-f]/g, '')};
 }
 
+// Gmail이 받은 메일에 적은 DMARC 결과가 실패인지 본다. 받은 서버는 자기 결과를 맨 위에 붙이므로 첫 헤더만, 그것도 mx.google.com 것만 믿는다.
+// 그 아래의 결과나 다른 서버 이름은 보낸 쪽이 미리 써 넣을 수 있다. 결과가 없거나 none이면 실패로 보지 않는다.
+export function dmarcFailed(results: string[]) {
+  const [top = ''] = results;
+  return /^\s*mx\.google\.com(?:\s+\d+)?\s*;/i.test(top) && /[;\s]dmarc\s*=\s*fail\b/i.test(top);
+}
+
 export function evaluateRule(rule: CalendarRule | undefined, mail: {accountId: string; ownerId: string; message: InboxMessage; body: string}, now = Date.now()): RuleDecision {
   if (!rule || !rule.enabled || !rule.activatedAt) return {action: 'skip', reason: 'disabled'};
   if (rule.ownerId !== mail.ownerId || rule.accountId !== mail.accountId) return {action: 'skip', reason: 'other-account'};
@@ -356,6 +363,7 @@ export function evaluateRule(rule: CalendarRule | undefined, mail: {accountId: s
   const sender = senderAddress(mail.message.from);
   if (!labelOk || !(sender ? senderAllowed(rule.senders, sender) : senderMentioned(rule.senders, mail.message.from))) return {action: 'skip', reason: 'not-matched'};
   if (!sender) return {action: 'review', reason: 'sender-unclear'};
+  if (mail.message.dmarcFailed) return {action: 'review', reason: 'sender-unverified'};
   const text = mail.message.subject + '\n' + mail.body.slice(0, 20_000);
   const excludes = (value: string) => rule.exclude?.some(word => word && value.toLowerCase().includes(word.toLowerCase()));
   if (excludes(text)) return excludes(text.replace(policy, ' ')) ? {action: 'skip', reason: 'excluded'} : {action: 'review', reason: 'cancel-policy'};

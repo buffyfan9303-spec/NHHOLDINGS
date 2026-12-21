@@ -4,7 +4,7 @@ import type {PoolClient} from 'pg';
 import {accessStatus, canUsePersonalWorkspace, identity, isOwner, type AccessRecord} from './auth';
 import {equal, hash, integer, MarketError, marketOrigin, seal, textValue, unseal} from './security';
 import {socialKinds as kinds, socialStore, socialTransaction, type Owned, type RecordOf} from './personal-social-store';
-import {imageUrl, personalAuthorization, personalProviderFetch, personalProviders, publishPersonalPost, threadLength, type PersonalProvider, type SocialDraft} from './personal-social-provider';
+import {imageUrl, personalAuthorization, personalProviderFetch, personalProviders, publishPersonalPost, SocialPublishRefused, threadLength, type PersonalProvider, type SocialDraft} from './personal-social-provider';
 import {providers, authorization, exchange, identity as socialIdentity, refresh, type SocialApp, type SocialIdentity, type SocialToken} from '@/server/social.cjs';
 import {pool} from '@/server/postgres.cjs';
 import {uuidPattern} from '@/server/personal-workspace.cjs';
@@ -553,8 +553,10 @@ export async function runPersonalSocial() {
         throw new MarketError('SNS 게시 결과를 확인해 주세요.', 502);
       }
     } catch (error) {
-      const message = sending ? interrupted : error instanceof MarketError ? error.message : 'SNS 연결과 원본 게시 상태를 확인해 주세요.';
-      await store.put(kinds.post, id, review(post, sending, message), post.version);
+      // 마지막 게시 요청이 나간 뒤에는 분명한 거절만 다시 승인할 수 있다. 준비 단계의 실패는 게시물을 만들지 않는다.
+      const uncertain = sending && !(error instanceof SocialPublishRefused);
+      const message = uncertain ? interrupted : error instanceof MarketError ? error.message : 'SNS 연결과 원본 게시 상태를 확인해 주세요.';
+      await store.put(kinds.post, id, review(post, uncertain, message), post.version);
       result.review++; result.failed++;
     }
   }

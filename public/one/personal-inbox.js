@@ -20,7 +20,7 @@
   const errorText={expired:'다시 연결이 필요합니다.',permission:'메일 읽기 권한이 없습니다. 다시 연결해 주세요.',unreachable:'Gmail에 연결하지 못했습니다. 잠시 뒤 다시 조회해 주세요.'};
   // 자동 등록하지 않은 이유(서버 reason). 모르는 값이면 이유 줄을 비운다.
   const reviewText={ambiguous:'날짜나 시각이 분명하지 않습니다.','no-date':'날짜와 시각을 찾지 못했습니다.','invalid-rule':'자동 등록 조건을 확인해 주세요.',excluded:'취소되거나 미뤄진 일정입니다.',
-    'cancel-policy':'취소·환불 안내가 있어 확인이 필요합니다.','sender-unclear':'보낸 사람 주소가 분명하지 않습니다.',changed:'이미 등록한 일정이 바뀐 것 같습니다. 캘린더에서 직접 고쳐 주세요.',
+    'cancel-policy':'취소·환불 안내가 있어 확인이 필요합니다.','sender-unclear':'보낸 사람 주소가 분명하지 않습니다.','sender-unverified':'보낸 사람을 확인하지 못했습니다. 사칭 메일일 수 있습니다.',changed:'이미 등록한 일정이 바뀐 것 같습니다. 캘린더에서 직접 고쳐 주세요.',
     cancelled:'이미 등록한 일정이 취소된 것 같습니다. 캘린더에서 직접 지워 주세요.',unreadable:'메일을 읽지 못했습니다. 원본을 확인해 주세요.'};
   let view=null;
 

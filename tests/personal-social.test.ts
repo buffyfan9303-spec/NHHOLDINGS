@@ -87,6 +87,7 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
     signedImageRequests++;
   }
   let lostPublish = false;
+  let rejectAt: {path:RegExp;method:string;status:number;body:unknown} | null = null;
   let holdMedia = false;
   let videoOwner = 'UC' + 'A'.repeat(22);
   const youtube = {id:'C0dEX74219g', userId:'UC' + 'A'.repeat(22), title:'내 YouTube 영상', body:'Studio 비공개 영상 설명'};
@@ -126,6 +127,9 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
       const method = init?.method ?? 'GET';
       const fields = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
       remote.push({host:url.hostname,path:url.pathname,method,token,fields});
+      if (rejectAt?.path.test(url.pathname) && method === rejectAt.method) {
+        return typeof rejectAt.body === 'string' ? new Response(rejectAt.body,{status:rejectAt.status}) : Response.json(rejectAt.body,{status:rejectAt.status});
+      }
       assert.equal(init?.redirect, 'error', 'provider calls do not follow redirects');
       if (url.hostname === 'graph.threads.com') {
         if (url.pathname === '/oauth/access_token') {
@@ -426,6 +430,47 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
     await due('owner',(await approve('owner',xDraft)).post.id);
     assert.equal((await runPersonalSocial()).published,1);
     assert.equal((await state('owner')).posts.find((post: {id:string})=>post.id===xDraft.id).link,'https://x.com/i/web/status/9992');
+
+    // 최종 게시 요청을 플랫폼이 분명히 거절했을 때만 다시 승인할 수 있다. 자동으로 다시 보내지 않는다.
+    const meta = (code: number, extra = {}) => ({error:{code,message:'fixture',...extra}});
+    const problem = {title:'fixture'}, google = {error:{code:403,errors:[{reason:'quotaExceeded'}]}};
+    const imageUrl = 'https://images.example.com/personal.jpg';
+    const targets = {
+      threads: {path:/\/threads_publish$/,method:'POST',make:()=>({action:'save',accountId:threads.id,title:'거절 확인',body:'거절 확인'})},
+      instagram: {path:/\/media_publish$/,method:'POST',make:()=>({...instagramInput,mediaUrl:imageUrl})},
+      x: {path:/\/2\/tweets$/,method:'POST',make:()=>xInput},
+      youtube: {path:/\/youtube\/v3\/videos$/,method:'PUT',make:()=>youtubeInput},
+      container: {path:/\/threads$/,method:'POST',make:()=>({action:'save',accountId:threads.id,title:'준비 단계',body:'준비 단계'})},
+      permalink: {path:/^\/v1\.0\/6611$/,method:'GET',make:()=>({action:'save',accountId:threads.id,title:'링크 조회',body:'링크 조회'})},
+    };
+    const matrix: [keyof typeof targets, number, unknown, 'refused' | 'unknown' | 'published'][] = [
+      ['threads',400,meta(100),'refused'],['threads',401,meta(190),'refused'],['instagram',403,meta(10),'refused'],['instagram',429,meta(4),'refused'],
+      ['threads',400,meta(2,{is_transient:true}),'unknown'],['threads',400,meta(1),'unknown'],['instagram',400,meta(-1),'unknown'],
+      ['threads',400,'<html>proxy</html>','unknown'],['threads',404,meta(100),'unknown'],['threads',408,meta(100),'unknown'],['threads',409,meta(100),'unknown'],
+      ['threads',500,meta(100),'unknown'],['threads',200,meta(100),'unknown'],['instagram',200,{},'unknown'],
+      ['x',400,problem,'refused'],['x',401,problem,'refused'],['x',403,problem,'refused'],['x',429,problem,'refused'],
+      ['x',403,'<html>proxy</html>','unknown'],['x',409,problem,'unknown'],['x',503,problem,'unknown'],
+      ['youtube',403,google,'refused'],['youtube',400,google,'refused'],['youtube',409,google,'unknown'],['youtube',500,google,'unknown'],
+      ['container',400,meta(100),'refused'],['container',500,meta(2),'refused'],
+      ['permalink',400,meta(100),'published'],
+    ];
+    for (const [target,status,payload,expected] of matrix) {
+      const label = [target,status,JSON.stringify(payload)].join(' '), {path,method,make} = targets[target];
+      const draft = (await api('owner',make())).post;
+      await due('owner',(await approve('owner',draft)).post.id);
+      rejectAt = {path,method,status,body:payload};
+      const before: number = remote.length, run = await runPersonalSocial();
+      const writes: number = remote.slice(before).filter(r=>path.test(r.path)&&r.method===method).length;
+      assert.equal(writes,1,label);
+      await runPersonalSocial();
+      assert.equal(remote.slice(before).filter(r=>path.test(r.path)&&r.method===method).length,1,label+' 자동 재게시 없음');
+      rejectAt = null;
+      const post = (await state('owner')).posts.find((row: {id:string})=>row.id===draft.id);
+      if (expected === 'published') {assert.deepEqual([post.status,run.failed],['published',0],label); continue;}
+      assert.deepEqual([post.status,post.uncertain,run.failed],['review',expected==='unknown',1],label);
+      const again = {action:'schedule',id:post.id,version:post.version,approved:true,scheduledAt:new Date(Date.now()+300_000).toISOString()};
+      await api('owner',again,expected==='unknown'?409:200);
+    }
   } finally {
     global.fetch = previous.fetch;
     global.nhPool = previous.pool;

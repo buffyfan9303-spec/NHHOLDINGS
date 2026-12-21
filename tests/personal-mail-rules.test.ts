@@ -16,7 +16,7 @@ const user = (n: number) => ({id: '2d8af025-86e5-4ef0-8fc5-075f6a3701' + String(
 type User = ReturnType<typeof user>;
 const env = {DATABASE_URL: 'postgres://test-only', MARKET_MODE: 'test', MARKET_ORIGIN: origin, SUPABASE_URL: 'https://auth.example.invalid',
   SUPABASE_PUBLISHABLE_KEY: 'test-only', SESSION_SECRET: 'synthetic-test-only-mail-rules-signing-key'};
-type Mail = {id: string; at: number; from?: string; subject: string; snippet: string; thread?: string; froms?: string[]};
+type Mail = {id: string; at: number; from?: string; subject: string; snippet: string; thread?: string; froms?: string[]; auth?: string[]};
 type Post = 'ok' | 'lost' | 'created-lost' | number | {status: number; reason: string};
 const json = (value: unknown, status = 200) => Response.json(value, {status});
 const base = Date.now() - 86_400_000;
@@ -80,7 +80,8 @@ async function build(db: PGlite, g: {nhPool?: unknown}) {
       google.reads.push(id);
       if (google.unread.has(id)) return json({}, 503);
       return mail ? json({id, threadId: mail.thread ?? 't-' + id, internalDate: String(mail.at), labelIds: ['INBOX'], snippet: mail.snippet,
-        payload: {headers: [...(mail.froms ?? [mail.from ?? '담당 <pm@partner.invalid>']).map(value => ({name: 'From', value})), {name: 'Subject', value: mail.subject}]}}) : json({}, 404);
+        payload: {headers: [...(mail.froms ?? [mail.from ?? '담당 <pm@partner.invalid>']).map(value => ({name: 'From', value})), {name: 'Subject', value: mail.subject},
+          ...(url.searchParams.getAll('metadataHeaders').includes('Authentication-Results') ? (mail.auth ?? []).map(value => ({name: 'Authentication-Results', value})) : [])]}}) : json({}, 404);
     }
     assert.equal(url.hostname, 'www.googleapis.com');
     if (path.endsWith('/freeBusy')) return json({calendars: {primary: {busy: google.busy}}});
@@ -288,6 +289,26 @@ test('변경·취소 메일은 새 일정을 만들지 않고 기존 일정과 �
   await runPersonalMailRules();
   await runPersonalMailRules({now: minutes(60)});
   assert.equal(google.events.size, 2);
+}));
+
+test('Google이 DMARC 실패로 판정한 메일은 확인 목록으로 보내고, 다른 곳이 쓴 인증 결과는 믿지 않는다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  const fail = 'mx.google.com;\r\n       spf=pass (google.com: domain of x@evil.invalid designates 192.0.2.1 as permitted sender) smtp.mailfrom=x@evil.invalid;\r\n       dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=partner.invalid';
+  const pass = fail.replace('dmarc=fail', 'dmarc=pass'), none = 'mx.google.com; spf=pass smtp.mailfrom=x@partner.invalid';
+  const cases: [string, string[] | undefined, boolean][] = [
+    ['fail', [fail], false], ['fail-over-forged-pass', [fail, pass], false], ['fail-upper', [fail.replace('dmarc=fail', 'DMARC = FAIL')], false],
+    ['pass', [pass], true], ['missing', undefined, true], ['no-dmarc', [none], true], ['none', [none + '; dmarc=none header.from=partner.invalid'], true],
+    ['forged-below', [pass, fail], true], ['other-server', ['mx.evil.invalid; dmarc=fail header.from=partner.invalid', fail], true],
+    ['lookalike', [fail.replace('mx.google.com;', 'mx.google.com.evil.invalid;')], true],
+  ];
+  for (const [index, [id, auth]] of cases.entries()) w.boxes[1].push({id, at: base + index, subject: '회의 ' + id, snippet: `${day(30 + index)} 10:00`, auth});
+  // 실패한 메일의 취소 안내로 기존 일정을 건드리거나 보여 주지 않는다.
+  w.boxes[1].push({id: 'fake-cancel', at: base + 50, subject: '회의 pass', snippet: `${day(33)} 10:00 회의가 취소되었습니다`, thread: 't-pass', auth: [fail]});
+  await runPersonalMailRules();
+  assert.deepEqual([...google.events.values()].map(event => event.summary).sort(), cases.filter(row => row[2]).map(row => '회의 ' + row[0]).sort());
+  const reviews = (await w.inbox(who)).reviews as Record<string, any>[];
+  assert.deepEqual(reviews.map(row => row.messageId).sort(), ['fail', 'fail-over-forged-pass', 'fail-upper', 'fake-cancel']);
+  assert.ok(reviews.every(row => row.reason === 'sender-unverified' && !row.existing));
 }));
 
 test('캘린더 연결 만료를 저장·표시하고 재연결하면 풀며, 일시 오류는 만료로 보지 않는다', () => world(async w => {
