@@ -189,8 +189,24 @@
     more.textContent=v.loading&&v.appending?'불러오는 중…':'이전 메일 계속 보기';
   }
 
+  // 다시 그려도 저장하지 않은 자동 등록 조건은 남긴다(다시 조회·계정 필터). 받은편지함 계정을 바꾸거나 저장하면 버린다.
+  // 다른 탭으로 떠나는 순간에는 칸을 비우고 personal.js의 보관함(메모리)에 두었다가 같은 계정이 확인된 뒤 되살린다.
+  function typedRule(v) {
+    const form=$(v,'[data-inbox-rule-form]'),fields=form&&window.NuriPersonalDrafts?.capture(form);
+    return fields?.values.length?{account:v.ruleAccount,fields}:null;
+  }
   function paint(v) {
-    paintFilter(v);paintList(v);paintAccounts(v);paintRule(v);setControls(v);
+    const drafts=window.NuriPersonalDrafts;
+    const typed=v.saved?null:drafts?.peek(v.owner,'inbox')??typedRule(v);
+    if(v.saved)drafts?.drop('inbox');
+    v.saved=false;
+    paintFilter(v);paintList(v);paintAccounts(v);paintRule(v);
+    const form=$(v,'[data-inbox-rule-form]');
+    if(form&&typed){
+      if(typed.account===v.ruleAccount)drafts.apply(form,typed.fields);
+      drafts.drop('inbox');
+    }
+    setControls(v);
   }
 
   function absorbAccounts(v,result) {
@@ -255,6 +271,7 @@
       await request(v,null,body);
       if(!current(v))return;
       if(dialog&&v.dialog.open)v.dialog.close();
+      if(body.action==='save-rule')v.saved=true;
       v.busy=false;
       await loadInbox(v,{retained:done});
       return true;
@@ -368,6 +385,11 @@
 
   function suspend() {
     if(!view)return;
+    const typed=typedRule(view);
+    if(typed){
+      window.NuriPersonalDrafts.keep(view.owner,'inbox',typed);
+      $(view,'[data-inbox-rule-form]').reset();
+    }
     view.read?.abort();view.read=null;view.loading=false;view.stale=true;
   }
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')suspend();});

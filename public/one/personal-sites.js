@@ -5,7 +5,7 @@
   const editor = el('editor'), form = el('form'), share = el('share');
   const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
   const checked = new Intl.DateTimeFormat('ko-KR', {timeZone:'Asia/Seoul',dateStyle:'medium',timeStyle:'short'});
-  let session, state, editing, createId, shareVersion, guideSelected, busy = false;
+  let session, state, editing, createId, shareVersion, guideSelected, busy = false, waiting = false;
   const saveButtons = [form.querySelector('button[type="submit"]'), el('remove-confirm'), share.querySelector('button[type="submit"]')];
 
   function element(tag, content, className) {
@@ -110,7 +110,8 @@
   }
 
   async function mount() {
-    if (session || !window.NuriPersonalAccount) return;
+    if (!window.NuriPersonalAccount) return;
+    if (session) { if (state) restore(session.account); return; }
     const current = {account:window.NuriPersonalAccount, abort:new AbortController()};
     session = current;
     status.textContent = '웹사이트를 불러오는 중입니다.';
@@ -132,24 +133,27 @@
   function keep() {
     const drafts = window.NuriPersonalDrafts;
     if (!drafts || !session || !state) return;
-    drafts.drop('sites');
-    if (!editor.open && share.hidden) return;
-    drafts.keep(session.account, 'sites', {
-      editor:editor.open ? {editing, createId, saving:busy, removing:!el('delete-prompt').hidden, fields:drafts.capture(form),
-        values:Object.fromEntries(['name','url','registrar','host','renewOn'].map(name => [name, form.elements[name].value]))} : null,
-      share:share.hidden ? null : {version:shareVersion, note:share.elements.note.value, fields:drafts.capture(share)},
-    });
+    // 다른 메뉴에 있느라 아직 되살리지 못한 편집창은 그대로 둔다.
+    if (!waiting || editor.open) drafts.drop('sites');
+    drafts.drop('sites-share');
+    if (editor.open) drafts.keep(session.account, 'sites', {editing, createId, saving:busy, removing:!el('delete-prompt').hidden, fields:drafts.capture(form),
+        values:Object.fromEntries(['name','url','registrar','host','renewOn'].map(name => [name, form.elements[name].value]))});
+    if (!share.hidden) drafts.keep(session.account, 'sites-share', {version:shareVersion, note:share.elements.note.value, fields:drafts.capture(share)});
   }
 
   function restore(account) {
-    const drafts = window.NuriPersonalDrafts, kept = drafts?.peek(account, 'sites');
-    if (!kept) return;
-    drafts.drop('sites');
-    if (kept.share && state.canShare) {
-      openShare(kept.share.note, kept.share.version);
-      drafts.apply(share, kept.share.fields);
+    const drafts = window.NuriPersonalDrafts, note = drafts?.peek(account, 'sites-share'), draft = drafts?.peek(account, 'sites');
+    if (note) {
+      drafts.drop('sites-share');
+      if (state.canShare) {
+        openShare(note.note, note.version);
+        drafts.apply(share, note.fields);
+      }
     }
-    const draft = kept.editor;
+    // 편집창은 화면 전체를 덮으므로 '내 웹사이트'가 보일 때만 연다.
+    waiting = !!draft && (busy || editor.open || !drafts.here('sites'));
+    if (waiting || !note && !draft) return;
+    if (draft) drafts.drop('sites');
     if (draft && !draft.editing && state.sites.some(site => site.id === draft.createId)) {
       // 떠나는 순간 진행 중이던 등록이 서버에는 끝나 있던 경우: 같은 사이트를 두 번 만들지 않는다.
       status.textContent = '웹사이트를 저장했습니다.';
@@ -166,6 +170,7 @@
 
   function suspend() {
     keep();
+    waiting = false;
     session?.abort.abort();
     session = null;
     state = null;

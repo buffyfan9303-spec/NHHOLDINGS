@@ -212,11 +212,15 @@ async function scenario(page,name,tag,width){
  assert.doesNotMatch(await page.content(),/남아야 하는 요청/);
  await leave();await enter(owner);
  assert.equal(await brief.inputValue(),'','a visit by another account discards the kept input');
- // 8. 브라우저가 보관했다가 되살린 화면(로그아웃 뒤 뒤로 가기)에서는 버린다.
+ // 8. 브라우저가 보관했다가 되살린 화면(뒤로 가기)에서도 같은 계정이면 남고, 다른 계정이면 버린다. 로그아웃은 personal.js가 보관함째 비운다(personal-review-client).
  await brief.fill(typed);
  await leave();
  await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await enter(owner);
+ assert.equal(await brief.inputValue(),typed);
+ await leave();
+ await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await enter('create-fixture-b');
  assert.equal(await brief.inputValue(),'');
  assert.equal(await page.evaluate(text=>[localStorage,sessionStorage].some(s=>JSON.stringify(s).includes(text)),typed),false,'never written to browser storage');
 }

@@ -86,7 +86,7 @@
   const painters = new Map();
   const savedMail = new Set();
   let approvals = [], approvalsError = false;
-  let pending = null;
+  let pending = null, writing = false, keptReply = null;
 
   function h(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -132,6 +132,7 @@
   // ---- 요청 ---------------------------------------------------------------
   async function call(body, timeout = 30000, query = '') {
     if (!alive()) throw new DOMException('stale', 'AbortError');
+    if (body && body.action !== 'read') writing = true;
     const parent = controller.signal;
     const signal = AbortSignal.any && AbortSignal.timeout ? AbortSignal.any([parent, AbortSignal.timeout(timeout)]) : parent;
     let response;
@@ -160,6 +161,7 @@
   // 요청 중에는 모든 입력·버튼을 잠그고, 끝나면 원래 비활성 상태로 되돌린다.
   function lock(on) {
     busy = on;
+    if (!on) writing = false;
     root.setAttribute('aria-busy', String(on));
     for (const control of root.querySelectorAll('button, input, select, textarea')) {
       if (on) {
@@ -850,7 +852,9 @@
     for (const provider of PROVIDERS) if (!state(provider).connected) { results.delete(provider.id); proposals.delete(provider.id); outcomes.delete(provider.id); }
     if (services.get('calendar')?.connected === true) await loadApprovals();
     else { approvals = []; approvalsError = false; }
+    keptReply = typedReply() ?? keptReply;
     paintAll();
+    placeReply();
     if (busy) lock(true);
     if (focusId && cards.has(focusId)) {
       focusCard(focusId);
@@ -897,6 +901,35 @@
       : {text: (name ? name + ' ' : '') + '연결에 실패했습니다. 승인 화면에서 취소했거나, 앱 정보(클라이언트 ID·비밀번호)나 콜백 주소가 서비스 앱 설정과 다른지 확인한 뒤 다시 시도해 주세요.', error: true};
   }
 
+  // Gmail 연결이 끊기면 답장 칸도 사라진다. 쓰던 답장은 메모리에 두었다가 칸이 다시 생기면 넣고, 그 전에는 복사할 수 있게 보여 준다.
+  const REPLY = {'#cw-gmail-to': '받는 사람', '#cw-gmail-subject': '제목', '#cw-gmail-body': '본문', '#cw-mail-title': '할 일 제목', '#cw-mail-contact': '연락처', '#cw-mail-due': '기한', '#cw-mail-source': '출처'};
+  function typedReply(values = window.NuriPersonalDrafts?.capture(root).values ?? []) {
+    const rows = values.filter(row => Object.hasOwn(REPLY, row.key));
+    return rows.length ? rows : null;
+  }
+  function placeReply() {
+    if (!keptReply || !loaded || loadError) return;
+    if (root.querySelector('#cw-gmail-body')) {
+      window.NuriPersonalDrafts.apply(root, {values: keptReply, open: [], focus: null});
+      if (keptReply.some(row => row.key.startsWith('#cw-gmail-'))) root.querySelector('.cw-draft').open = true;
+      keptReply = null;
+      return;
+    }
+    const body = cards.get('gmail')?.node.querySelector('.cw-body');
+    if (!body || body.querySelector('.cw-kept')) return;
+    const area = h('textarea', {id: 'cw-gmail-kept', rows: 6, readonly: true});
+    area.value = keptReply.map(row => REPLY[row.key] + ': ' + row.value).join('\n');
+    const copied = h('span', {class: 'cw-copy-status', role: 'status'});
+    const copy = h('button', {type: 'button', class: 'btn', text: '쓰던 내용 복사'});
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(area.value); copied.textContent = '복사했습니다.'; }
+      catch { area.focus(); area.select(); copied.textContent = '직접 선택해 복사해 주세요.'; }
+    });
+    body.prepend(h('div', {class: 'cw-callout cw-kept'}, h('strong', {text: '쓰던 내용을 남겨 두었습니다'}),
+      p('Gmail 연결이 끊겨 답장 칸을 열 수 없습니다. 다시 연결하면 이 화면이 새로 열려 내용이 사라지니 먼저 복사해 주세요.'),
+      h('div', {class: 'cw-field'}, h('label', {for: 'cw-gmail-kept', text: '쓰던 내용'}), area), h('div', {class: 'cw-actions'}, copy, copied)));
+  }
+
   // 탭을 떠나는 순간의 입력(답장 본문, 할 일 저장 내용, 날짜 선택 등)을 소유자 ID와 함께 메모리에만 두었다가, 같은 계정으로
   // 연결 상태를 다시 읽은 뒤 되살린다. 비밀번호·토큰 칸은 personal.js의 보관함이 읽지 않는다. pending은 아직 못 되살린 입력이다.
   function keepDrafts() {
@@ -905,15 +938,18 @@
     if (!loaded || loadError) { if (pending) drafts.keep(owner, 'connectors', pending); return; }
     const id = root.querySelector('.cw-task-editor') && root.querySelector('[data-mail-open][aria-expanded="true"]')?.dataset.mailOpen;
     const mail = id ? results.get('gmail')?.find(row => row.id === id) ?? null : null;
-    drafts.keep(owner, 'connectors', {openId, mail, sending: busy, fields: drafts.capture(root)});
+    drafts.keep(owner, 'connectors', {openId, mail, sending: writing, service: appliedService, reply: keptReply, fields: drafts.capture(root)});
   }
   function restoreDrafts() {
     const drafts = window.NuriPersonalDrafts, kept = pending;
     if (!kept || !drafts || !alive() || !loaded || loadError) return;
     pending = null;
     drafts.drop('connectors');
-    appliedService = requestedService();
+    // 떠나기 전에 이미 연 딥링크만 적용된 것으로 본다. 그사이 주소가 바뀌었으면 mount가 새 카드를 연다.
+    appliedService = kept.service === requestedService() ? kept.service : '';
     drafts.apply(root, kept.fields);
+    keptReply = root.querySelector('#cw-gmail-body') ? kept.reply : typedReply(kept.fields.values) ?? kept.reply;
+    placeReply();
     if (kept.sending && cards.has(kept.openId)) say(kept.openId, '요청 결과를 확인하지 못했습니다. 이미 처리됐는지 확인한 뒤 다시 시도해 주세요.', true);
     drafts.settle();
   }
@@ -955,7 +991,7 @@
     keepDrafts();
     pending = null;
     controller?.abort();
-    controller = null; owner = null; appliedService = ''; busy = false; loaded = false; loadError = ''; notice = null; openId = null; returnId = null;
+    controller = null; owner = null; appliedService = ''; busy = false; writing = false; keptReply = null; loaded = false; loadError = ''; notice = null; openId = null; returnId = null;
     services = new Map(); callback = ''; serverTasks = []; projects = [];
     cards.clear(); results.clear(); proposals.clear(); outcomes.clear(); painters.clear(); savedMail.clear(); approvals = []; approvalsError = false;
     if (root) { root.removeAttribute('aria-busy'); root.replaceChildren(); }
@@ -974,7 +1010,7 @@
         if (!alive() || error?.name === 'AbortError') return;
         loadError = error.message || '연결 상태를 불러오지 못했습니다.';
         paintAll();
-      }).finally(() => { if (alive()) { lock(false); restoreDrafts(); } });
+      }).finally(() => { if (alive()) { lock(false); restoreDrafts(); applyService(); } });
     });
     root.addEventListener('focusin', event => {
       if (event.target.matches?.('[data-task-select]') && !busy) fillTasks(event.target);

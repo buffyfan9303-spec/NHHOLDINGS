@@ -249,7 +249,8 @@
 }
 @media(prefers-reduced-motion:no-preference) {
   .personal-ai-dock[open] {
-    animation:personal-ai-enter 230ms var(--arrive) both;
+    /* 끝난 뒤 값을 붙잡으면(both) 닫힘 전환이 보이지 않는다. */
+    animation:personal-ai-enter 230ms var(--arrive) backwards;
   }
   .personal-ai-dock::backdrop {
     animation:personal-ai-veil 180ms ease both;

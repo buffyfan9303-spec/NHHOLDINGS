@@ -14,12 +14,14 @@
   // 고쳐 만들기 입력은 목록을 다시 그려도 남도록 따로 둔다(같은 지시로 다시 누르면 같은 요청 ID).
   let revise = null, undoBrief = null;
   // 다른 탭에 다녀오면 화면을 비운다. 적던 내용은 계정 ID와 함께 메모리에만 두고, 같은 계정이 다시 확인됐을 때만 되살린다.
-  // 다른 계정이 열면 버린다. 브라우저 저장소에는 쓰지 않고, Jev 키는 보관하지 않는다.
+  // 다른 계정이 열거나 로그아웃하면 버린다(personal.js의 보관함이 있으면 거기에 둔다). 브라우저 저장소에는 쓰지 않고, Jev 키는 보관하지 않는다.
   let kept = null;
   function keep() {
     const form = root?.querySelector('[data-create-form]');
     if (!owner || !form) return;
-    kept = {owner, kind:form.elements.kind.value, brief:form.elements.brief.value, source:form.elements.source.value, requestId, revise};
+    const value = {owner, kind:form.elements.kind.value, brief:form.elements.brief.value, source:form.elements.source.value, requestId, revise};
+    if (window.NuriPersonalDrafts) window.NuriPersonalDrafts.keep(owner, 'create', value);
+    else kept = value;
   }
   function restore(saved) {
     const form = root.querySelector('[data-create-form]');
@@ -621,15 +623,13 @@
     return [head, lead, layout];
   }
 
-  // 로그아웃 뒤 뒤로 가기처럼 브라우저가 보관했던 화면을 되살릴 때는 적던 내용을 버린다.
-  window.addEventListener('pageshow', event => { if (event.persisted) kept = null; });
-
   window.NuriPersonalCreate = {
     async mount() {
       root ??= document.getElementById('personal-create-root');
       if (!root || !window.NuriPersonalAccount) return;
       if (owner === window.NuriPersonalAccount && state) { void load(); return; }
-      const saved = kept; kept = null;
+      const drafts = window.NuriPersonalDrafts, saved = drafts ? drafts.peek(window.NuriPersonalAccount, 'create') : kept;
+      kept = null; drafts?.drop('create');
       controller?.abort();
       clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear();
       controller = new AbortController();

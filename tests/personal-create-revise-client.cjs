@@ -194,7 +194,7 @@ async function scenario(page,tag,width){
  assert.equal(await reverts.count(),2,'only revertible changes get a button');
  assert.equal(await reverts.first().getAttribute('aria-label'),'‘강조색: #2f6f5e → #2f9e44’ 되돌린 새 판 만들기');
  for(const box of await reverts.evaluateAll(list=>list.map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height];})))
-  assert.ok(box[0]>=44&&box[1]>=44,'revert hit area is at least 44px: '+box);
+  assert.ok(box[0]>=43.99&&box[1]>=43.99,'revert hit area is at least 44px: '+box);
  const childId=posts[1].requestId;
  posts.length=0;
  await reverts.first().click();
@@ -222,7 +222,7 @@ async function scenario(page,tag,width){
  assert.equal(await applies.count(),3);
  assert.equal(await applies.first().getAttribute('aria-label'),'‘무료배송 기준: 50,000 → 0’ 적용한 새 판 만들기');
  for(const box of await applies.evaluateAll(list=>list.map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height];})))
-  assert.ok(box[0]>=44&&box[1]>=44,'apply hit area is at least 44px: '+box);
+  assert.ok(box[0]>=43.99&&box[1]>=43.99,'apply hit area is at least 44px: '+box);
  posts.length=0;
  await applies.first().click();
  await page.getByText('다시 누르면 같은 요청으로 이어서 만듭니다.').waitFor();

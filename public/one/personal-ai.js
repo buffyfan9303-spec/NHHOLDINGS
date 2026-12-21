@@ -374,6 +374,13 @@
     return target;
   }
 
+  // "12. 22. 회의", "26. 12. 22. 회의"처럼 날짜로 시작하는 줄은 번호 목록이 아니다. "1. 12. 22. 회의"는 날짜를 담은 1번 항목이다.
+  function dated(line){
+    const [,first,second,third]=/^\s*(\d{1,2})\. ?(\d{1,2})\.(?: ?(\d{1,2})\.)?(?=[\s(]|$)/.exec(line)??[];
+    const date=(month,day)=>month>=1&&month<=12&&day>=1&&day<=31;
+    return third?Number(first)>=20&&date(Number(second),Number(third)):!!second&&date(Number(first),Number(second));
+  }
+
   function formatted(source){
     const body=node('div','personal-ai-text');
     const lines=source.replace(/\r\n?/g,'\n').split('\n');
@@ -384,15 +391,19 @@
     };
     for(let index=0;index<lines.length;index++){
       const line=lines[index];
-      const fence=/^ {0,3}(`{3,})[^`]*$/.exec(line);
-      if(fence){
-        const end=lines.findIndex((next,at)=>at>index&&next.trim().startsWith(fence[1])&&!/[^`]/.test(next.trim()));
-        flush();lists=[];
+      const fence=/^([ \t]*)(`{3,})[^`]*$/.exec(line);
+      if(fence&&(lists.length||/^ {0,3}$/.test(fence[1]))){
+        let end=index+1;
+        while(end<lines.length&&!(lines[end].trim().startsWith(fence[2])&&!/[^`]/.test(lines[end].trim())))end++;
+        flush();
+        // 목록 안에 들여쓴 코드는 그 항목에 넣고, 여는 줄만큼의 들여쓰기만 걷어 낸다. 목록은 끊지 않는다.
+        const host=fence[1]?lists.at(-1)?.node.lastElementChild:null;
+        if(!host)lists=[];
+        const indent=new RegExp('^[ \\t]{0,'+fence[1].length+'}');
         const code=node('pre');
         code.tabIndex=0;
-        code.append(node('code','',lines.slice(index+1,end<0?undefined:end).join('\n')));
-        body.append(code);
-        if(end<0)break;
+        code.append(node('code','',lines.slice(index+1,end).map(row=>row.replace(indent,'')).join('\n')));
+        (host??body).append(code);
         index=end;
         continue;
       }
@@ -402,19 +413,20 @@
         body.append(inline(node('h'+Math.min(6,heading[1].length+2)),heading[2].replace(/ +#+ *$/,'')));
         continue;
       }
-      const item=/^([ \t]*)(?:[-*+]|(\d{1,6})[.)]) +(\S.*)$/.exec(line);
-      if(item){
+      const item=/^([ \t]*)(?:[-*+]|(\d{1,3})[.)]) +(\S.*)$/.exec(line);
+      if(item&&!dated(line)){
         flush();
         const depth=item[1].replace(/\t/g,'    ').length,kind=item[2]?'ol':'ul';
         while(lists.length&&lists.at(-1).depth>depth)lists.pop();
         if(lists.length&&lists.at(-1).depth===depth&&lists.at(-1).node.localName!==kind)lists.pop();
         if(!lists.length||lists.at(-1).depth<depth){
           const list=node(kind);
-          if(item[2]&&Number(item[2])!==1)list.start=Number(item[2]);
           (lists.at(-1)?.node.lastElementChild??body).append(list);
           lists.push({depth,node:list});
         }
-        lists.at(-1).node.append(inline(node('li'),item[3]));
+        const entry=inline(node('li'),item[3]);
+        if(item[2])entry.value=Number(item[2]);
+        lists.at(-1).node.append(entry);
         continue;
       }
       if(!line.trim()){
@@ -423,7 +435,8 @@
         continue;
       }
       if(lists.length&&/^[ \t]/.test(line)&&lists.at(-1).node.lastElementChild){
-        inline(lists.at(-1).node.lastElementChild,'\n'+line.trim());
+        const host=lists.at(-1).node.lastElementChild;
+        inline(host,(host.lastElementChild?.localName==='pre'&&host.lastChild===host.lastElementChild?'':'\n')+line.trim());
         continue;
       }
       lists=[];
@@ -496,6 +509,17 @@
     view.dock.querySelector('[data-ai-action="settings"]').setAttribute('aria-expanded',String(open));
   }
 
+  // 서버는 요청마다 새 결과를 만든다(중복을 걸러 줄 요청 ID가 없다). 결과를 못 본 만들기 요청은 기록에 있으면 끝난 것으로 보고,
+  // 없으면 알린다. 같은 요청을 다시 보낼 때는 기록을 한 번 더 확인한다(send).
+  const unsureText='앞서 보낸 요청의 결과를 확인하지 못했습니다. 이미 저장됐을 수 있으니 목록을 먼저 확인해 주세요. 없으면 다시 보내면 됩니다.';
+  function settleSent(view){
+    const {prompt,known,mode,project}=view.unsure,area=view.compose.elements.prompt;
+    const done=project===view.project?.id&&view.messages.some(message=>message.prompt===prompt&&!known.includes(message.id));
+    if(done&&area.value.trim()===prompt)area.value='';
+    if(done||project!==view.project?.id||mode==='chat'||mode==='brief'||area.value.trim()!==prompt)view.unsure=null;
+    return done;
+  }
+
   async function hydrate(view){
     if(view.loading||!current(view))return;
     view.loading=true;
@@ -514,14 +538,14 @@
       view.messages=Array.isArray(messages.value.messages)?[...messages.value.messages].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)):[];
       // 떠나는 순간 받고 있던 답변이 서버에 저장돼 있으면 같은 요청을 다시 보내지 않도록 요청칸을 비운다.
       if(view.sent){
-        const {prompt,known}=view.sent;
-        if(view.compose.elements.prompt.value.trim()===prompt&&view.messages.some(message=>message.prompt===prompt&&!known.includes(message.id)))view.compose.elements.prompt.value='';
+        view.unsure=view.sent;
         view.sent=null;
+        settleSent(view);
       }
       paintHistory(view,true);
     }
     view.ready=providers.status==='fulfilled'&&messages.status==='fulfilled';
-    status(view,view.ready?'':'모델 또는 대화 기록을 불러오지 못했습니다. 패널을 다시 열어 주세요.',!view.ready);
+    status(view,view.ready?view.unsure?unsureText:'':'모델 또는 대화 기록을 불러오지 못했습니다. 패널을 다시 열어 주세요.',!view.ready||!!view.unsure);
     setControls(view);
     if(view.dock.open&&view.handoff.hidden&&document.visibilityState==='visible'){
       if(!view.providers.some(provider=>provider.configured))view.setup.elements.provider.focus({preventScroll:true});
@@ -557,10 +581,14 @@
       applyProfile(view,profile);
       note.textContent='';
       if(view.rules){
-        // 떠나 있는 동안 다른 곳에서 바뀌었으면 쓰기 시작한 버전으로 저장해, 모르는 채 덮어쓰지 않는다.
-        view.profileForm.elements.instructions.value=view.rules.text;
-        view.rulesVersion=view.rules.version;
+        const {text,version}=view.rules,area=view.profileForm.elements.instructions;
         view.rules=null;
+        if(text.trim()===profile.instructions.trim())note.textContent='업무 원칙이 저장되어 있습니다.';
+        else{
+          area.value=text;
+          // 떠나 있는 동안 다른 곳에서 바뀌었으면 쓰기 시작한 버전으로 저장해, 모르는 채 덮어쓰지 않는다.
+          if(version!==profile.version){view.rulesVersion=version;offerLatestRules(view,note,area);}
+        }
       }
     }catch(error){
       if(current(view)&&!check.signal.aborted)note.textContent=error.message;
@@ -572,6 +600,22 @@
         refocus(view);
       }
     }
+  }
+
+  // 최신 내용을 보고 고를 수 있게 한다. 쓰던 글은 되돌릴 수 있고, 최신 내용을 본 뒤의 저장은 최신 버전으로 보낸다.
+  function offerLatestRules(view,note,area){
+    const swap=(text,label,act)=>{
+      const button=node('button','btn',label);
+      button.type='button';
+      button.onclick=()=>{if(current(view)&&view.profile&&!view.profileCheck){act();area.focus({preventScroll:true});}};
+      note.replaceChildren(text+' ',button);
+    };
+    swap('다른 곳에서 업무 원칙이 바뀌었습니다. 쓰던 글은 그대로 두었습니다.','최신 내용 불러오기',()=>{
+      const mine=area.value;
+      view.rulesVersion=undefined;
+      area.value=view.profile.instructions;
+      swap('최신 내용입니다.','쓰던 글로 되돌리기',()=>{area.value=mine;note.textContent='쓰던 글로 되돌렸습니다. 저장하면 최신 내용을 대신합니다.';});
+    });
   }
 
   async function saveWorkStyle(view,event){
@@ -592,8 +636,12 @@
       note.textContent='내 업무 원칙을 저장했습니다.';
     }catch(error){
       if(current(view)&&!check.signal.aborted){
-        if(error.status===409){view.profile=null;view.rulesVersion=undefined;}
         note.textContent=error.message;
+        if(error.status===409){
+          view.rules={text:view.profileForm.elements.instructions.value,version:view.rulesVersion??view.profile.version};
+          view.profile=null;view.rulesVersion=undefined;view.profileCheck=null;
+          void loadWorkStyle(view);
+        }
       }
     }finally{
       if(current(view)&&view.profileCheck===check){
@@ -788,20 +836,33 @@
     const request={provider:values.provider,prompt,mode,skill:values.skill,...(view.project?{projectId:view.project.id}:{}),...(mode==='social'?{socialProvider:values.socialProvider}:{})};
     const check=new AbortController();
     view.stream=check;
-    view.pending={provider:values.provider,prompt,response:''};
+    view.pending={provider:values.provider,mode,prompt,response:''};
     status(view,'답변을 받고 있습니다.');
     paintHistory(view,true);
     setControls(view);
+    let failed=false;
     try {
+      if(view.unsure?.prompt===prompt&&view.unsure.mode===mode&&view.unsure.project===view.project?.id){
+        const saved=await json(view,'chat'+(view.project?'?project='+encodeURIComponent(view.project.id):''),undefined,check.signal);
+        if(!current(view)||view.stream!==check)return;
+        view.messages=Array.isArray(saved.messages)?[...saved.messages].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)):view.messages;
+        if(settleSent(view)){
+          status(view,'앞서 보낸 요청이 이미 저장되어 있어 다시 보내지 않았습니다.');
+          window.dispatchEvent(new CustomEvent('personal-automation-changed',{detail:{kind:view.messages.at(-1)?.action?.kind}}));
+          return;
+        }
+      }
+      view.unsure=mode==='chat'||mode==='brief'?null:{prompt,mode,project:view.project?.id,known:view.messages.map(message=>message.id)};
       const response=await fetch(apiPath+'chat',options('POST',view.owner,request,check.signal));
       if(!response.ok){
         const data=await response.json().catch(()=>null);
+        failed=!!data||response.status<500;
         throw Error(serverError(data));
       }
       if(!response.headers.get('Content-Type')?.startsWith('text/event-stream'))throw Error('실시간 응답 형식을 확인하지 못했습니다.');
       const complete=await readStream(response,({type,data})=>{
         if(!current(view)||view.stream!==check)return true;
-        if(type==='error')throw Error(serverError(data));
+        if(type==='error'){failed=true;throw Error(serverError(data));}
         if(type==='delta'&&typeof data?.text==='string'){
           const nearEnd=view.history.scrollHeight-view.history.scrollTop-view.history.clientHeight<64;
           view.pending.response+=data.text;
@@ -813,6 +874,7 @@
         if(type==='done'&&data?.message?.id){
           view.messages=[...view.messages.filter(message=>message.id!==data.message.id),data.message];
           view.compose.elements.prompt.value='';
+          view.unsure=null;
           status(view,data.message.action?'작업 결과를 저장했습니다.':'답변을 받았습니다.');
           if(data.message.action)window.dispatchEvent(new CustomEvent('personal-automation-changed',{detail:{kind:data.message.action.kind}}));
           return true;
@@ -821,7 +883,8 @@
       });
       if(!complete)throw Error('응답이 중간에 끊겼습니다. 요청을 다시 확인해 주세요.');
     } catch(error){
-      if(current(view)&&view.stream===check)status(view,check.signal.aborted?'응답 읽기를 중지했습니다.':error.message,!check.signal.aborted);
+      if(current(view)&&view.stream===check)status(view,view.unsure&&!failed?unsureText:check.signal.aborted?'응답 읽기를 중지했습니다.':error.message,!check.signal.aborted||!!view.unsure&&!failed);
+      if(failed)view.unsure=null;
     } finally {
       if(current(view)&&view.stream===check){
         view.stream=null;
@@ -916,7 +979,8 @@
     if(view.dock.open)view.dock.close();
     // 닫히는 동안(CSS 전환)에는 자리만 남고 누르거나 포커스할 수 없다. 포커스는 아래에서 바로 돌려준다.
     view.dock.inert=true;
-    if(leave)view.leaving=setTimeout(()=>view.root.classList.remove('is-open'),closeMs);
+    // 닫는 즉시 사라지는 브라우저(WebKit)에서는 빈 자리를 남기지 않는다.
+    if(leave&&getComputedStyle(view.dock).display!=='none')view.leaving=setTimeout(()=>view.root.classList.remove('is-open'),closeMs);
     else view.root.classList.remove('is-open');
     view.toggle.setAttribute('aria-expanded','false');
     if(restore&&opener?.isConnected)opener.focus({preventScroll:true});
@@ -1049,7 +1113,7 @@
         handoffSkill:view.skillCatalog?view.handoffForm.elements.skill.value:view.wanted?.handoffSkill},
       output:output.hidden?null:view.handoff.querySelector('[data-ai-handoff-text]').value,importing:read(view.importForm),rules,
       weekly:view.weeklyDraft?{plan:view.weeklyDraft.plan,fields:view.weeklyDraft.fields}:null,
-      sent:view.stream?{prompt:view.pending?.prompt,known:view.messages.map(message=>message.id)}:view.sent,
+      sent:view.stream?{prompt:view.pending?.prompt,mode:view.pending?.mode,project:view.project?.id,known:view.messages.map(message=>message.id)}:view.sent??view.unsure,
       focus:form&&field.name&&field.type!=='password'?{form:form===view.compose?'compose':form===view.handoffForm?'handoffForm':form===view.importForm?'importForm':'profileForm',
         name:field.name,start:field.selectionStart,end:field.selectionEnd,top:field.scrollTop}:view.focusBack});
   }

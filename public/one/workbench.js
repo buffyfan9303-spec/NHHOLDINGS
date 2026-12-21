@@ -637,7 +637,7 @@
   function restoreDrafts(){
     const drafts=window.NuriPersonalDrafts;
     if(!pending||!drafts||owner!==window.NuriPersonalAccount)return;
-    const {place,fields,panel,versions,sending}=pending;
+    const {place,fields,panel,versions,sending,failed}=pending;
     if(place!==draftPlace())return;
     if(pane==='weekly'&&(!weeklyData||weeklyData.error)||pane==='preferences'&&(!profileData||profileData.error))return;
     pending=null;drafts.drop('workbench');
@@ -647,15 +647,57 @@
       root.querySelector('[data-weekly-plan]')?.replaceWith(panel);
     }
     drafts.apply(root,fields);
-    // 떠나 있는 동안 다른 곳에서 바뀐 원본을 모르는 채 덮어쓰지 않도록, 쓰기 시작한 버전으로 저장을 보낸다.
+    let settled=false;
     for(const [name,version] of Object.entries(versions)){
+      const typed=fields.values.filter(({key})=>key.startsWith('data-form='+name+'|'));
+      if(!typed.length)continue;
       const form=root.querySelector('[data-form="'+name+'"]');
-      if(!form||version===undefined||version===draftVersion(name)||!fields.values.some(({key})=>key.startsWith('data-form='+name+'|')))continue;
-      form.dataset.draftVersion=version;
-      status('쓰는 동안 다른 곳에서 내용이 바뀌었습니다. 쓰던 글은 그대로 두었습니다. 필요하면 복사한 뒤 새로고침해 주세요.');
+      if(!form){
+        const detail=name==='revise'&&root.querySelector('.workbench-detail');
+        if(!detail)continue;
+        const box=document.createElement('details');
+        box.open=true;box.innerHTML='<summary>저장하지 못한 수정안</summary><p>'+esc(typed[0].value)+'</p>';
+        detail.append(box);settled=true;
+        status('쓰는 동안 이 제안이 이미 처리되었습니다. 쓰던 수정안은 아래에 두었습니다.');
+        continue;
+      }
+      if([...form.querySelectorAll('input,textarea')].every(field=>field.value.trim()===field.defaultValue.trim())){
+        // 저장이 이미 끝나 서버 내용과 같다. 새 버전에서 이어 쓴다.
+        settled=true;status('내용이 저장되어 있습니다.');
+      }else if(version!==undefined&&version!==draftVersion(name)){
+        // 다른 곳에서 바뀐 원본을 모르는 채 덮어쓰지 않도록, 쓰기 시작한 버전을 붙잡아 두고 최신 내용을 볼 방법을 준다.
+        settled=true;form.dataset.draftVersion=version;offerLatest(form);
+        status('쓰는 동안 다른 곳에서 내용이 바뀌었습니다. 쓰던 글은 그대로 두었습니다.');
+      }
     }
-    if(sending&&!panel)status('저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.');
+    if(!settled&&!panel&&(sending||failed))status(failed||'저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.');
     drafts.settle();
+  }
+  // 최신 내용을 불러와도 쓰던 글은 되돌릴 수 있다. 최신 내용을 본 뒤의 저장은 최신 버전으로 보낸다.
+  function offerLatest(form){
+    const drafts=window.NuriPersonalDrafts,box=document.createElement('div');
+    box.className='workbench-actions';box.dataset.draftLatest='';
+    const swap=(text,label,act)=>{
+      box.innerHTML='<span>'+esc(text)+'</span><button type="button" class="btn">'+esc(label)+'</button>';
+      box.querySelector('button').onclick=()=>{if(!running&&owner===window.NuriPersonalAccount){act();form.querySelector('textarea').focus({preventScroll:true});}};
+    };
+    swap('이대로는 저장되지 않습니다. 최신 내용을 먼저 확인해 주세요.','최신 내용 불러오기',()=>{
+      const mine=drafts.capture(form);
+      form.reset();delete form.dataset.draftVersion;status('');
+      swap('최신 내용입니다.','쓰던 글로 되돌리기',()=>{drafts.apply(form,mine);box.remove();status('쓰던 글로 되돌렸습니다. 저장하면 최신 내용을 대신합니다.');});
+    });
+    form.append(box);
+  }
+  // 저장이 옛 버전으로 거절되면 최신 원본을 읽어, 이미 저장된 내용인지 다른 곳에서 바뀐 것인지 가른다. 쓰던 글은 유지한다.
+  async function reconcile(name,failed){
+    const drafts=window.NuriPersonalDrafts,form=root.querySelector('[data-form="'+name+'"]');
+    if(!drafts||!form)return false;
+    const signal=controller.signal,version=Number(form.dataset.draftVersion)||draftVersion(name),fields=drafts.capture(root),place=draftPlace();
+    try{if(name==='profile')profileData=await profileRequest();else data=await api();}catch{return false;}
+    if(signal.aborted||place!==draftPlace())return false;
+    pending={place,template:selectedTemplate,fields,panel:null,sending:false,failed,versions:{[name]:version}};
+    render();
+    return true;
   }
 
   function render(message=''){
@@ -688,7 +730,7 @@
     signal.throwIfAborted();
     const result=await response.json();
     signal.throwIfAborted();
-    if(!response.ok)throw Error(result.error||'작업을 처리하지 못했습니다.');
+    if(!response.ok)throw Object.assign(Error(result.error||'작업을 처리하지 못했습니다.'),{status:response.status});
     return result;
   }
   async function loadChannels(){
@@ -733,7 +775,7 @@
       ...(input?{'Content-Type':'application/json'}:{})},...(input?{method:'POST',body:JSON.stringify(input)}:{})});
     const result=await response.json();
     signal.throwIfAborted();
-    if(!response.ok)throw Error(result.error||'선호를 저장하지 못했습니다.');
+    if(!response.ok)throw Object.assign(Error(result.error||'선호를 저장하지 못했습니다.'),{status:response.status});
     return result;
   }
   function review(id){
@@ -817,14 +859,18 @@
     homeRead?.abort();
     const read=new AbortController();
     homeRead=read;
-    // 휴대폰에서는 응답이 올 때까지 이 자리를 비워 두어 아래 일정이 밀리지 않게 한다(personal.css).
-    if(home.hidden)home.dataset.loading='';
+    // 휴대폰에서는 직전에 이어할 일이 있었을 때만 응답이 올 때까지 자리를 비워 둔다(personal.css). 없던 계정에서 비워 두면 오히려 밀린다.
+    // 있었는지 여부만 남기며, 로그아웃·계정 전환 때 personal.js가 지운다.
+    let had='';
+    try{had=localStorage.getItem('nuri-one-resume');}catch{}
+    if(home.hidden&&had)home.dataset.loading='';
     try{
       const response=await fetch('/api/personal/workbench?view=resume',{signal:read.signal,cache:'no-store',headers:{'X-Personal-Account':account}});
       if(!response.ok)return;
       const {pending,reviews,latest,firstRun}=await response.json();
       if(read.signal.aborted||window.NuriPersonalAccount!==account)return;
       home.hidden=!pending&&!reviews&&!firstRun;
+      try{if(home.hidden)localStorage.removeItem('nuri-one-resume');else localStorage.setItem('nuri-one-resume','1');}catch{}
       home.innerHTML='<div class="personal-section-head"><h2>이어서 할 일</h2></div>'+
         (latest.length?'<ul class="workbench-list">'+latest.map(row=>'<li><a class="personal-link" href="?review='+encodeURIComponent(row.id)+'#workbench">'+
            esc(row.title)+'</a>'+(row.project?'<small>'+esc(row.project)+'</small>':'')+'</li>').join('')+'</ul>':'')+
@@ -868,7 +914,8 @@
         window.dispatchEvent(new Event('personal-automation-changed'));
       }
     } catch(error) {
-      if(!signal.aborted){status(error.message);root.querySelectorAll('button').forEach(button=>{button.disabled=false;});}
+      const kept=!signal.aborted&&error.status===409&&['project','revise','profile'].includes(input.action)&&await reconcile(input.action,error.message);
+      if(!signal.aborted&&!kept){status(error.message);root.querySelectorAll('button').forEach(button=>{button.disabled=false;});}
     } finally {
       if(!signal.aborted){running=false;root.removeAttribute('aria-busy');}
     }

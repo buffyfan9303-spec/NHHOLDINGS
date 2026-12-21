@@ -6,7 +6,7 @@
   const monthFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Seoul',year:'numeric',month:'2-digit'});
   const amount = new Intl.NumberFormat('ko-KR');
   const won = number => amount.format(number) + '원';
-  let context, rows, record, saving = false;
+  let context, rows, record, saving = false, waiting = false;
   const saveControls = [editor.querySelector('button[type="submit"]'), el('remove-confirm')];
 
   function currentMonth() {
@@ -91,12 +91,15 @@
     if (!context && kept) period.value = kept.month;
     if (!period.value) period.value = currentMonth();
     if (!context) void load();
+    else if (rows) restore(context.account);
   }
 
   // 탭을 떠나며 닫힌 기록 창을 같은 계정으로 확인된 뒤 같은 달·같은 기록 ID로 다시 연다.
   function restore(account) {
     const drafts = window.NuriPersonalDrafts, kept = drafts?.peek(account, 'revenue');
-    if (!kept) return;
+    // 기록 창은 화면 전체를 덮으므로 수익 메뉴가 보일 때만 연다. 아니면 보관한 채 다시 들어올 때를 기다린다.
+    waiting = !!kept && (saving || dialog.open || !drafts.here('revenue'));
+    if (!kept || waiting) return;
     if (!kept.record || kept.month !== context.month) {drafts.drop('revenue'); return;}
     const saved = !kept.record.version && rows.find(row => row.id === kept.record.id);
     drafts.drop('revenue');
@@ -116,6 +119,7 @@
 
   function suspend() {
     if (context) keep(context);
+    waiting = false;
     context?.abort.abort();
     context = null;
     rows = null;
@@ -134,7 +138,7 @@
     const drafts = window.NuriPersonalDrafts;
     if (!drafts) return;
     // 목록을 아직 못 불러와 되살리지 못한 입력은 그대로 둔다.
-    if (!dialog.open && !rows) return;
+    if (!dialog.open && (!rows || waiting)) return;
     drafts.drop('revenue');
     if (!dialog.open && request.month === currentMonth()) return;
     drafts.keep(request.account, 'revenue', {month:request.month, record:dialog.open ? record : null, saving,

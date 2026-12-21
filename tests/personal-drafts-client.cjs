@@ -1,6 +1,7 @@
 'use strict';
 // 다른 탭에 다녀와도 쓰던 글이 남는지, 숨김 동안에는 화면이 비워지는지, 다른 계정·로그아웃·세션 만료면 버려지는지 확인한다.
 // 저장 응답이 끊긴 뒤 다시 눌러도 같은 ID를 보내는지도 함께 본다.
+// 브라우저(@playwright/test)는 personal-page-fixture.cjs가 연다. 이 문구로 tests/run.mjs가 client 묶음에 넣는다.
 const assert=require('node:assert/strict');
 const {open,ready,visibility,engines,item,project,other}=require('./personal-page-fixture.cjs');
 const secret='비밀-초안-문장';
@@ -33,6 +34,10 @@ const screens=[
     async also(page){assert.equal(await page.locator('#personal-site-url').inputValue(),'example.com');}},
   {name:'공유 메모',hash:'#website-guide',field:'#personal-site-note-input',async prepare(page){await page.locator('#personal-site-share-open').click();}},
   {name:'할 일 편집창',hash:'#tasks',field:'#personal-item-title',async prepare(page){await page.locator('#personal-add').click();}},
+  {name:'만들기 요청',hash:'#create',field:'[data-create-form] [name=brief]',async prepare(){},caret:false},
+  {name:'메일 자동 등록 조건',hash:'#mail',field:'[data-inbox-rule-form] [name=sender]',caret:false,
+    on:{'GET /api/personal/mail-inbox':(input,json)=>json({accounts:[{id:'1a8af025-86e5-4ef0-8fc5-000000000040',address:'a@b.example.invalid',label:'',status:'active'}],messages:[],rules:[],nextCursor:null,errors:[],calendarConnected:true,calendars:[{id:'primary',label:'기본'}],timezones:['Asia/Seoul'],configured:true})},
+    async prepare(page){await page.locator('[data-inbox-rule-form]').waitFor({state:'attached'});await page.evaluate(()=>{for(const node of document.querySelectorAll('#personal-inbox-root details'))node.open=true;});}},
   {name:'빠른 기록',hash:'#home',field:'#personal-quick-title-input',async prepare(){}},
 ];
 const everywhere=page=>page.evaluate(text=>({
@@ -44,6 +49,7 @@ const everywhere=page=>page.evaluate(text=>({
 const nothing=async(page,label)=>{const found=await everywhere(page);assert.deepEqual(found.fields,[],label+': 입력칸에 남음');assert.equal(found.html,false,label+': 화면에 남음');};
 
 async function start(browser,screen,state={}){
+  if(screen.on)state.on={...screen.on};
   const opened=await open(browser,state,{hash:screen.hash,query:screen.query||''});
   await screen.prepare(opened.page);
   const field=opened.page.locator(screen.field);
@@ -69,7 +75,7 @@ engines(async(browser,engine)=>{
       await page.waitForFunction(([selector,text])=>document.querySelector(selector)?.value.startsWith(text),[screen.field,secret],{timeout:5000})
         .catch(()=>{throw Error(engine+' '+screen.name+': 돌아온 뒤 입력이 사라졌다');});
       if(screen.also)await screen.also(page);
-      if(screen.name!=='빠른 기록'&&screen.name!=='할 일 편집창')assert.deepEqual(await field.evaluate(node=>[node===document.activeElement,node.selectionStart]),[true,3],engine+' '+screen.name+': 포커스·커서');
+      if(screen.caret!==false&&screen.name!=='빠른 기록'&&screen.name!=='할 일 편집창')assert.deepEqual(await field.evaluate(node=>[node===document.activeElement,node.selectionStart]),[true,3],engine+' '+screen.name+': 포커스·커서');
       // 두 번째 왕복도 같다.
       await visibility(page,'hidden');await visibility(page,'visible');await ready(page);
       await page.waitForFunction(([selector,text])=>document.querySelector(selector)?.value.startsWith(text),[screen.field,secret],{timeout:5000});
@@ -85,7 +91,7 @@ engines(async(browser,engine)=>{
       await page.waitForFunction(id=>window.NuriPersonalAccount===id,other);
       await page.waitForTimeout(300);
       await nothing(page,engine+' '+screen.name+' 계정 전환');
-      assert.equal(await page.evaluate(id=>['connectors','workbench','ai','revenue','sites'].some(name=>window.NuriPersonalDrafts.peek(id,name)),other),false);
+      assert.equal(await page.evaluate(id=>['connectors','workbench','ai','revenue','sites','sites-share','create'].some(name=>window.NuriPersonalDrafts.peek(id,name)),other),false);
       await context.close();
     }
   }

@@ -116,6 +116,8 @@
         return owner&&owner===holder&&owner===window.NuriPersonalAccount?kept.get(name)??null:null;
       },
       drop(name) {kept.delete(name);},
+      // 편집창처럼 화면 위에 뜨는 입력은 그 메뉴가 보일 때만 되살린다. 아니면 보관한 채 다음 진입을 기다린다.
+      here(name) {return location.pathname==='/personal'&&location.hash.slice(1).split('?')[0]===name;},
       // 계정이 확인된 직후 부른다. 보관한 소유자와 다르면 남김없이 버린다.
       confirm(owner) {if(holder&&holder!==owner)clear();},
       mark(owner) {
@@ -145,7 +147,7 @@
   const day = () => dayFormatter.format(new Date());
   const timeFormatter=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   let projects = [], items = [], agenda = [], view = '', currentItem = null, editorKind = null, accountId = null, ready = false, saving = false;
-  let checkNumber = 0, activeCheck = null, suspendedEditor = false, editRevision = 0, openAssistant = new URLSearchParams(location.search).has('ai');
+  let checkNumber = 0, activeCheck = null, suspendedEditor = null, editRevision = 0, openAssistant = new URLSearchParams(location.search).has('ai');
   const editor = el('personal-editor');
   const form = el('personal-form');
   const tabs = [...document.querySelectorAll('[data-personal-link]')];
@@ -694,6 +696,7 @@
     if(view==='files'&&ready) void window.NuriPersonalFiles?.mount?.();
     if(ready&&(view==='social'||view==='mail'))void window.NuriPersonalAutomation?.mount?.(view);
     if(ready&&view==='mail')window.NuriPersonalInbox?.mount?.();
+    resumeEditor();
     if(focus&&changed) {
       el('personal-title').focus({preventScroll:true});
       window.scrollTo({top:0,behavior:'instant'});
@@ -801,8 +804,8 @@
       document.body.classList.remove('personal-revalidating');
       el('personal-message').textContent = '';
       syncProjects(result.projects||[]);
+      settleCreates();
       route();
-      resumeEditor();
       drafts.settle();
     } catch(error) {
       if(check!==checkNumber)return;
@@ -814,6 +817,9 @@
   }
 
   function openEditor(item,kind,draft=item) {
+    // 다른 메뉴에서 새 편집창을 열면, 아직 되살리지 못한 입력은 따로 옮겨 두었다가 원래 메뉴에서 되살린다.
+    if(suspendedEditor&&!suspendedEditor.draft)suspendedEditor.draft={item:currentItem,kind:editorKind,
+      values:[...form.elements].filter(field=>field.name).map(field=>[field.name,field.value]),content:JSON.stringify(editorFields())};
     currentItem = item;
     editorKind = kind;
     form.reset();
@@ -840,15 +846,22 @@
 
   // 탭을 떠나며 닫은 편집창을 입력 그대로 다시 연다. 저장이 아직 진행 중이면 잠긴 채 열리고, 성공하면 닫히고 실패하면 이유를 보여 준다.
   function resumeEditor() {
-    if(!suspendedEditor||!ready||editor.open)return;
-    suspendedEditor=false;
+    if(!suspendedEditor||!ready||editor.open||suspendedEditor.view!==view)return;
+    const {draft}=suspendedEditor;
+    suspendedEditor=null;
+    if(draft){
+      openEditor(draft.item,draft.kind);
+      for(const [name,value] of draft.values)form.elements[name].value=value;
+      return;
+    }
     editor.showModal();
     form.elements.title.focus();
   }
   // 다른 계정·로그아웃·세션 만료: 보관한 입력과 이 문서에 남은 입력을 모두 버린다.
   function forget() {
     drafts.clear();
-    suspendedEditor=false;
+    try{localStorage.removeItem('nuri-one-resume');}catch{}
+    suspendedEditor=null;
     lastCreate.clear();
     for(const target of [form,searchForm,el('personal-quick')])target.reset?.();
   }
@@ -860,6 +873,28 @@
     const id = crypto.randomUUID();
     lastCreate.set(slot,{content,id});
     return id;
+  }
+  function editorFields() {
+    const values = new FormData(form), kind = editorKind;
+    return {kind,title:values.get('title'),detail:(kind==='link'?values.get('url'):values.get('detail'))||'',
+      dueOn:['task','schedule'].includes(kind)?values.get('dueOn')||null:null,
+      dueTime:kind==='schedule'?values.get('dueTime')||null:null,projectId:values.get('projectId')||null};
+  }
+  // 응답을 잃은 추가가 새 목록에 보이면 이미 끝난 일이다. ID를 지워 같은 제목을 일부러 다시 추가할 수 있게 하고, 그대로 남은 입력은 비운다.
+  function settleCreates() {
+    if(saving)return;
+    for(const [slot,{content,id}] of lastCreate){
+      if(!items.some(item=>item.id===id))continue;
+      lastCreate.delete(slot);
+      const quick = el('personal-quick'), pending = suspendedEditor?.draft;
+      if(slot==='quick'&&JSON.parse(content).title===quick.elements.title.value)quick.reset();
+      else if(slot==='editor'&&(pending?!pending.item&&pending.content===content:
+        (editor.open||suspendedEditor)&&!currentItem&&JSON.stringify(editorFields())===content)){
+        suspendedEditor=null;
+        if(!pending&&editor.open)editor.close();
+      } else continue;
+      el('personal-message').textContent = '방금 추가한 내용은 저장되어 있습니다.';
+    }
   }
 
   const lockControls = (target,locked) => target.querySelectorAll('button').forEach(button=>{button.disabled=locked;});
@@ -876,7 +911,7 @@
       quick.reset();
       quick.elements.title.focus();
     } catch(error) {el('personal-message').textContent = error.message;}
-    finally {saving=false;lockControls(quick,false);}
+    finally {saving=false;lockControls(quick,false);settleCreates();}
   });
 
   form.addEventListener('submit',async event=>{
@@ -885,22 +920,16 @@
     saving = true;
     lockControls(form,true);
     try {
-      const values = new FormData(form);
-      const kind = editorKind;
-      const title = values.get('title');
-      const detail = (kind==='link'?values.get('url'):values.get('detail'))||'';
-      const dueOn = ['task','schedule'].includes(kind)?values.get('dueOn')||null:null;
-      const dueTime = kind==='schedule'?values.get('dueTime')||null:null;
-      const fields = {kind,title,detail,dueOn,dueTime,projectId:values.get('projectId')||null};
+      const fields = editorFields();
       const change = currentItem?{action:'update',id:currentItem.id,version:currentItem.version,done:currentItem.done}:
         {action:'create',id:createId('editor',fields)};
       saveLocal(await api({...change,...fields}));
       if(!currentItem)lastCreate.delete('editor');
-      suspendedEditor=false;
+      suspendedEditor=null;
       editor.close();
       (el('personal-add').hidden?week.querySelector('[data-week-action=add]'):el('personal-add')).focus();
     } catch(error) {el('personal-editor-message').textContent = error.message;}
-    finally {saving=false;lockControls(form,false);resumeEditor();}
+    finally {saving=false;lockControls(form,false);settleCreates();resumeEditor();}
   });
 
   document.addEventListener('click',async event=>{
@@ -965,11 +994,11 @@
     const destination=Object.keys(kinds).find(key=>kinds[key]===item.kind);
     if(location.hash!=='#'+destination)history.pushState(null,'','#'+destination);
     route();
-    openEditor(item,item.kind);
+    if(!editor.open)openEditor(item,item.kind);
   });
 
   el('personal-reload').addEventListener('click',load);
-  el('personal-add').addEventListener('click',()=>{if(ready)openEditor(null,kinds[view]);});
+  el('personal-add').addEventListener('click',()=>{if(ready&&!saving)openEditor(null,kinds[view]);});
   el('personal-editor-close').addEventListener('click',()=>editor.close());
   editor.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
   el('personal-logout').addEventListener('click',async()=>{
@@ -1053,7 +1082,7 @@
     window.NuriConnectorWorkflow?.suspend?.();
     window.NuriPersonalAI?.suspend?.();
     window.NuriWorkbench?.suspend();
-    if(editor.open){suspendedEditor=true;editor.close();}
+    if(editor.open){suspendedEditor={view};editor.close();}
   }
   function checkAccount(){mask();paintDate();route();void load();}
   function reviewDraft(kind,draft){
@@ -1061,6 +1090,7 @@
     const destination=Object.keys(kinds).find(key=>kinds[key]===kind);
     if(location.hash!=='#'+destination)history.pushState(null,'','#'+destination);
     route();
+    if(editor.open)return false;
     openEditor(null,kind,draft);
     return true;
   }

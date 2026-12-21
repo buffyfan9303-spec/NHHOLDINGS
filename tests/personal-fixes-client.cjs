@@ -1,5 +1,6 @@
 'use strict';
 // 화면 결함 회귀 확인: AI 요청칸·보내기 노출, 답변 서식(안전), 승인·반려 버튼, 집중 일정 날짜, 자정, 선택 상자 높이, 로딩 밀림, 닫힘 모션, ‘더 있음’ 안내.
+// 브라우저(@playwright/test)는 personal-page-fixture.cjs가 연다. 이 문구로 tests/run.mjs가 client 묶음에 넣는다.
 const assert=require('node:assert/strict');
 const {open,visibility,engines,item,day,project,mail,source}=require('./personal-page-fixture.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -46,7 +47,7 @@ engines(async(browser,engine)=>{
     const text=page.locator('.personal-ai-text').first();
     await text.waitFor({state:'visible'});
     const seen=await text.evaluate(node=>({tags:[...new Set([...node.querySelectorAll('*')].map(child=>child.localName))].sort(),
-      attributes:[...node.querySelectorAll('*')].flatMap(child=>[...child.attributes].map(({name})=>name)).filter(name=>!['class','tabindex','start','role','aria-label'].includes(name)),
+      attributes:[...node.querySelectorAll('*')].flatMap(child=>[...child.attributes].map(({name})=>name)).filter(name=>!['class','tabindex','value','role','aria-label'].includes(name)),
       heading:node.querySelector('h3,h4,h5,h6')?.textContent,ordered:[...node.querySelectorAll('ol>li')].map(li=>li.textContent),bold:node.querySelector('strong')?.textContent,
       inline:node.querySelector('li code')?.textContent,block:node.querySelector('pre code')?.textContent,all:node.textContent}));
     assert.deepEqual(seen.tags.filter(tag=>!['p','h3','h4','h5','h6','ul','ol','li','strong','code','pre','br'].includes(tag)),[],'허용하지 않은 요소');
@@ -114,15 +115,16 @@ engines(async(browser,engine)=>{
     await context.close();
   }
 
-  // H. 390px 로딩 밀림 0.1 이하(Layout Shift는 Chromium만 잰다). 불러온 뒤에는 잡아 둔 자리가 남지 않는다.
+  // H. 390px 로딩 밀림 0.1 이하(Layout Shift는 Chromium만 잰다). '자료 있음'은 직전에도 이어할 일이 있던 계정이다. 불러온 뒤에는 잡아 둔 자리가 남지 않는다.
+  const measure=()=>{
+    window.__shift=0;
+    try{new PerformanceObserver(list=>{for(const entry of list.getEntries())if(!entry.hadRecentInput)window.__shift+=entry.value;}).observe({type:'layout-shift',buffered:true});}catch{}
+  };
   for(const filled of [true,false])for(const hash of ['#home','#mail','#social']){
     const items=filled?Array.from({length:9},(_,index)=>item(index+1,'task','오늘 할 일 '+index,{dueOn:day(0)})):[];
     const resume=filled?{pending:3,reviews:2,latest:[1,2,3].map(n=>({id:'d'+n,title:'검토할 초안 '+n,project:project.name})),firstRun:false}:{pending:0,reviews:0,latest:[],firstRun:true};
     const mailbox=filled?{configured:true,connection:{connected:true,paused:false,redirectUri:source,email:'me@example.invalid'},items:[1,2,3,4].map(n=>({id:'m'+n,to:'a@example.invalid',subject:'제안 회신 '+n,body:'본문',status:'draft',version:1}))}:undefined;
-    const {context,page,errors}=await open(browser,{items,resume,mailbox,delay:{'/api/personal':700,all:1400}},{hash,init:()=>{
-      window.__shift=0;
-      try{new PerformanceObserver(list=>{for(const entry of list.getEntries())if(!entry.hadRecentInput)window.__shift+=entry.value;}).observe({type:'layout-shift',buffered:true});}catch{}
-    }});
+    const {context,page,errors}=await open(browser,{items,resume,mailbox,delay:{'/api/personal':700,all:1400}},{hash,init:filled?`localStorage.setItem('nuri-one-resume','1');(${measure})()`:measure});
     await pause(3600);
     const shift=await page.evaluate(()=>window.__shift);
     if(engine==='Chromium')assert.ok(shift<=.1,`${hash} ${filled?'자료 있음':'빈 상태'} CLS ${shift.toFixed(3)}`);
