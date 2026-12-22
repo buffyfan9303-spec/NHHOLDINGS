@@ -106,6 +106,14 @@
   color: var(--ink);
   font: inherit;
 }
+.cw-field select {
+  appearance: none;
+  padding-inline-end: 36px;
+  background-image: linear-gradient(45deg, transparent 42%, var(--muted) 43% 59%, transparent 60%), linear-gradient(-45deg, transparent 42%, var(--muted) 43% 59%, transparent 60%);
+  background-position: right 20px center, right 15px center;
+  background-repeat: no-repeat;
+  background-size: 6px 6px;
+}
 .cw-field textarea { resize: vertical; }
 .cw-field input[readonly] { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 .cw-inline { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -174,7 +182,7 @@
 }
 /* 메일→할 일 편집 폼과 일정 등록 영수증·내역. 긴 한국어 제목·출처는 줄바꿈하고 버튼은 44px 터치 영역을 유지한다. */
 .cw-task-editor { flex: 1 1 100%; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
-.cw-task-editor .cw-field :is(input, select) { background: var(--surface); }
+.cw-task-editor .cw-field :is(input, select) { background-color: var(--surface); }
 .cw-receipt strong { color: var(--teal); }
 .cw-receipt .cw-actions, .cw-callout .cw-actions { margin-top: 4px; }
 .cw-callout strong { overflow-wrap: anywhere; }

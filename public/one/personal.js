@@ -26,7 +26,118 @@
     }
   };
   window.NuriMotion = {arrive};
-  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일 예약', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
+  // 탭을 떠났다 돌아올 때 쓰던 글을 되살리는 공용 보관함. 화면은 떠나는 즉시 가려지고 비워지며, 입력값만 이 문서의
+  // 메모리(변수)에 소유자 ID와 함께 남는다. 저장소·디스크·주소에는 쓰지 않는다.
+  // peek은 지금 확인된 계정(NuriPersonalAccount)이 보관한 소유자와 같을 때만 값을 준다. 다른 계정으로 확인되거나
+  // 로그아웃·세션 만료(401/403)면 clear로 즉시 버린다. 비밀번호·키·토큰·파일·읽기 전용 칸은 capture가 읽지 않는다.
+  //   suspend: keep(owner,'모듈이름',{...,fields:capture(root)})   복원: peek(owner,'모듈이름') → apply(root,fields) → drop('모듈이름')
+  const drafts = (() => {
+    const secretName = /pass(word|code|phrase)?|secret|token|api.?key|credential/i;
+    const skipTypes = new Set(['password','hidden','file','submit','button','reset','image']);
+    let holder = null, place = null;
+    const kept = new Map();
+    const safe = field => !skipTypes.has(field.type) && !field.readOnly &&
+      !secretName.test((field.name||'')+' '+(field.id||'')) && !/password|one-time-code|cc-/.test(field.autocomplete||'');
+    const toggles = field => field.type==='checkbox'||field.type==='radio';
+    const changed = field => toggles(field) ? field.checked!==field.defaultChecked
+      : field.options ? [...field.options].some(option=>option.selected!==option.defaultSelected)&&
+        field.selectedIndex!==Math.max(0,[...field.options].findIndex(option=>option.defaultSelected))
+      : field.value!==field.defaultValue;
+    // 다시 그린 화면에서도 같은 칸을 찾도록 id, 없으면 폼 표시(data-*)·이름·순서로 이름표를 만든다.
+    function labelled(root) {
+      const seen = new Map(), result = new Map();
+      for(const field of root.querySelectorAll('input,textarea,select')){
+        if(!safe(field))continue;
+        const form = field.closest('form');
+        const scope = form ? form.id||[...form.attributes].filter(({name})=>name.startsWith('data-')&&name!=='data-draft-version').map(({name,value})=>name+'='+value).join(' ') : '';
+        let key = field.id&&!form?.dataset.form ? '#'+field.id : scope+'|'+field.name+'|'+(toggles(field)?field.value:'');
+        const count = seen.get(key)||0;
+        seen.set(key,count+1);
+        if(count)key += '|'+count;
+        result.set(key,field);
+      }
+      return result;
+    }
+    function folds(root) {
+      const seen = new Map();
+      return [...root.querySelectorAll('details')].map(node=>{
+        const label = node.querySelector(':scope>summary')?.textContent.replace(/[\d\s()]+/g,'')||'', count = seen.get(label)||0;
+        seen.set(label,count+1);
+        return [label+'|'+count,node];
+      });
+    }
+    function capture(root) {
+      const values = [];
+      let focus = null;
+      for(const [key,field] of labelled(root)){
+        if(changed(field))values.push(toggles(field)?{key,checked:field.checked}:{key,value:field.value});
+        if(field===document.activeElement){
+          focus = {key};
+          try{focus.start=field.selectionStart;focus.end=field.selectionEnd;}catch{}
+          focus.top = field.scrollTop;
+        }
+      }
+      return {values,focus,open:folds(root).filter(([,node])=>node.open).map(([label])=>label)};
+    }
+    function apply(root,snapshot) {
+      if(!snapshot)return 0;
+      const fields = labelled(root);
+      let count = 0;
+      for(const {key,value,checked} of snapshot.values){
+        const field = fields.get(key);
+        if(!field)continue;
+        if(checked!==undefined)field.checked = checked;
+        else if(!field.options||[...field.options].some(option=>option.value===value))field.value = value;
+        else continue;
+        count++;
+      }
+      for(const [label,node] of folds(root))if(snapshot.open.includes(label))node.open = true;
+      focusField(root,fields.get(snapshot.focus?.key),snapshot.focus);
+      return count;
+    }
+    // 돌아온 뒤 사용자가 이미 누르거나 입력했으면(place 없음) 포커스를 뺏지 않는다.
+    function focusField(root,field,cursor) {
+      const {start,end,top} = cursor||{}, active = document.activeElement;
+      if(!field||!place||active&&active!==document.body&&!root.contains(active))return;
+      field.focus({preventScroll:true});
+      try{if(typeof start==='number')field.setSelectionRange(start,end);}catch{}
+      if(top)field.scrollTop = top;
+    }
+    function clear() {holder=null;place=null;kept.clear();}
+    return {
+      capture, apply, clear, focus:focusField,
+      keep(owner,name,value) {
+        if(!owner||window.NuriPersonalAccount&&window.NuriPersonalAccount!==owner)return;
+        if(holder!==owner)clear();
+        holder = owner;
+        kept.set(name,value);
+      },
+      peek(owner,name) {
+        return owner&&owner===holder&&owner===window.NuriPersonalAccount?kept.get(name)??null:null;
+      },
+      drop(name) {kept.delete(name);},
+      // 편집창처럼 화면 위에 뜨는 입력은 그 메뉴가 보일 때만 되살린다. 아니면 보관한 채 다음 진입을 기다린다.
+      here(name) {return location.pathname==='/personal'&&location.hash.slice(1).split('?')[0]===name;},
+      // 계정이 확인된 직후 부른다. 보관한 소유자와 다르면 남김없이 버린다.
+      confirm(owner) {if(holder&&holder!==owner)clear();},
+      mark(owner) {
+        if(!owner||typeof window.scrollY!=='number')return;
+        if(holder&&holder!==owner)clear();
+        holder = owner;
+        place = {hash:location.hash,top:window.scrollY};
+      },
+      // 비동기 화면이 다 그려진 뒤 떠나기 전 위치로 맞춘다. 사용자가 먼저 움직이면(아래 이벤트) 그만둔다.
+      settle() {
+        if(!place||holder!==window.NuriPersonalAccount)return;
+        if(place.hash!==location.hash){place=null;return;}
+        if(Math.abs(window.scrollY-place.top)>1)window.scrollTo({top:place.top,behavior:'instant'});
+      },
+      release() {if(window.NuriPersonalAccount)place=null;},
+    };
+  })();
+  window.NuriPersonalDrafts = drafts;
+  for(const type of ['wheel','touchstart','pointerdown','keydown'])window.addEventListener(type,drafts.release,{passive:true,capture:true});
+  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', create:'원클릭 만들기', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일 예약', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
   const guideViews = new Set(['getting-started','guide-connections','guide-help']);
   const guideTabs = [...document.querySelectorAll('[data-guide-link]')];
   const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
@@ -36,7 +147,7 @@
   const day = () => dayFormatter.format(new Date());
   const timeFormatter=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   let projects = [], items = [], agenda = [], view = '', currentItem = null, editorKind = null, accountId = null, ready = false, saving = false;
-  let checkNumber = 0, activeCheck = null, suspendedEditor = false, editRevision = 0, openAssistant = new URLSearchParams(location.search).has('ai');
+  let checkNumber = 0, activeCheck = null, suspendedEditor = null, editRevision = 0, openAssistant = new URLSearchParams(location.search).has('ai');
   const editor = el('personal-editor');
   const form = el('personal-form');
   const tabs = [...document.querySelectorAll('[data-personal-link]')];
@@ -60,6 +171,7 @@
       return copy;
     });
     menuLinks.replaceChildren(...groups);
+    menu.inert = false;
     menu.showModal();
     more.setAttribute('aria-expanded','true');
   });
@@ -69,7 +181,11 @@
   }
   el('personal-menu-close').addEventListener('click',dismissMenu);
   menu.addEventListener('cancel',event=>{event.preventDefault();dismissMenu();});
-  menu.addEventListener('close', () => more.setAttribute('aria-expanded',String(menu.open)));
+  menu.addEventListener('close', () => {
+    // 닫히는 전환이 끝나기 전에는 화면에 남아 있어도 누르거나 포커스할 수 없다.
+    menu.inert = !menu.open;
+    more.setAttribute('aria-expanded',String(menu.open));
+  });
   menuLinks.addEventListener('click', event => {
     const link = event.target.closest('a');
     if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -96,6 +212,7 @@
     });
     signal?.throwIfAborted();
     if(response.status===401||response.status===403) {
+      forget();
       location.assign(response.status===401?'/login':'/access-pending');
       throw Error('로그인을 확인해 주세요.');
     }
@@ -147,11 +264,12 @@
         '" data-personal-action="toggle" data-item="'+item.id+'"><span aria-hidden="true">'+(item.done?'✓':'')+'</span></button>':'';
       const late = !item.done&&item.dueOn&&item.dueOn<day()&&isTask?' <span class="personal-late">기한 지남</span>':'';
       return '<li class="personal-row'+(item.done?' is-done':'')+'">'+toggle+'<div class="personal-row-text"><strong>'+
-        primary+'</strong>'+details+'<div class="personal-row-meta">'+description(item)+late+(projectName(item.projectId)?' <span>'+esc(projectName(item.projectId))+'</span>':'')+(item.focusOn?' <span>집중 '+esc(item.focusOn)+' '+esc(item.focusTime)+'</span>':'')+'</div></div>'+
+        primary+'</strong>'+details+'<div class="personal-row-meta">'+description(item)+late+(projectName(item.projectId)?' <span>'+esc(projectName(item.projectId))+'</span>':'')+(item.focusOn&&item.kind!=='focus'?' <span>집중 '+esc(item.focusOn.replaceAll('-','.'))+(item.focusTime?' '+esc(item.focusTime):'')+'</span>':'')+'</div></div>'+
         (controls?'<div class="personal-row-actions">'+controls+'</div>':'')+'</li>';
     }).join('')+'</ul>';
   }
-
+  // 일부만 보일 때 나머지가 몇 건인지와 볼 곳을 알린다.
+  const moreRows = (count,where) => count>0?'<p class="personal-more-rows">'+count+'건 더 있음 · '+where+'에서 볼 수 있습니다.</p>':'';
 
   const labelDay = new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'short',day:'numeric'});
   const weekDays = ['월','화','수','목','금','토','일'];
@@ -302,7 +420,7 @@
       return terms.every(term=>source.includes(term));
     }).sort(recent);
     el('personal-search-status').textContent=matches.length?
-      (terms.length?'검색 결과 ':'저장한 항목 ')+matches.length+'건'+(matches.length>30?' · 최근 수정 30건 표시':''):
+      (terms.length?'검색 결과 ':'저장한 항목 ')+matches.length+'건'+(matches.length>30?' · 최근 수정한 30건만 보입니다. '+(matches.length-30)+'건 더 있음 — 낱말이나 종류로 좁혀 보세요.':''):
       terms.length?'일치하는 업무가 없습니다.':'저장한 항목이 없습니다.';
     el('personal-search-results').innerHTML=matches.length?'<ul class="personal-plan-results">'+
       matches.slice(0,30).map(item=>'<li><span>'+esc(itemLabel[item.kind])+'</span><div>'+recordTitle(item)+
@@ -322,7 +440,29 @@
     }
     return result;
   }
+  // 승인해서 Google에 이미 등록한 일정(itemId → 링크). 못 읽으면 비워 두고 지금처럼 ‘추가’ 링크를 보인다.
+  let calendarLinks = new Map(), calendarLinksRead = null;
+  async function loadCalendarLinks() {
+    if(!ready||!accountId||view!=='schedule')return;
+    calendarLinksRead?.abort();
+    const owner = accountId, read = calendarLinksRead = new AbortController();
+    try {
+      const response = await fetch('/api/personal/connectors?view=calendar-links',{cache:'no-store',signal:read.signal,headers:{'X-Personal-Account':owner}});
+      const result = response.ok ? await response.json() : null;
+      if(calendarLinksRead!==read||read.signal.aborted||owner!==accountId||!ready)return;
+      const had = calendarLinks.size;
+      calendarLinks = new Map((Array.isArray(result?.links)?result.links:[]).filter(row=>typeof row?.itemId==='string').map(row=>[row.itemId,row.link]));
+      if(had||calendarLinks.size)paintWeek();
+    } catch {} finally {if(calendarLinksRead===read)calendarLinksRead=null;}
+  }
+  function clearCalendarLinks() {calendarLinksRead?.abort();calendarLinksRead=null;calendarLinks=new Map();}
   function calendarAction(item) {
+    if(calendarLinks.has(item.id)){
+      const link = safeLink(calendarLinks.get(item.id));
+      return link&&/^(www|calendar)\.google\.com$/.test(new URL(link).hostname)?'<a class="personal-calendar-link" href="'+esc(link)+
+        '" target="_blank" rel="noopener noreferrer" aria-label="'+esc(item.title+' Google Calendar에서 열기')+'">Google Calendar에서 열기</a>':
+        '<small>Google Calendar에 등록됨</small>';
+    }
     const base = 'https://calendar.google.com/calendar/render';
     const start = item.dueTime ? calendarStamp(item.dueOn+'T'+item.dueTime+':00+09:00') : item.dueOn.replaceAll('-','');
     // The workspace stores a start time. Calendar drafts use a 30-minute default.
@@ -374,6 +514,7 @@
   function googlePaint(connectors) {
     el('personal-feed-google').textContent = !connectors||typeof connectors.connected!=='boolean'?
       'Google Calendar 연결 상태를 확인하지 못했어요. 일정 옆 ‘Google Calendar에 추가’는 계속 쓸 수 있습니다.':
+      connectors.expired===true?'Google Calendar 연결이 만료되었습니다. 아래 연결 화면에서 다시 연결해 주세요.':
       connectors.connected?'Google Calendar가 연결돼 있습니다. 아래 연결 화면에서 요청을 승인하세요.':
       'Google Calendar가 아직 연결되지 않았어요. 연결하지 않아도 일정 옆 ‘Google Calendar에 추가’는 쓸 수 있습니다.';
   }
@@ -475,12 +616,14 @@
     const tasks = items.filter(item=>item.kind==='task'&&!item.done).sort(dateOrder);
     const schedule = items.filter(item=>item.kind==='schedule'&&item.dueOn>=now).sort(dateOrder);
     const links = items.filter(item=>item.kind==='link').sort(recent);
-    el('personal-today').innerHTML = list(tasks.filter(item=>!item.dueOn||item.dueOn<=now).slice(0,6),'오늘 처리할 일이 없습니다.',true);
+    const todo=tasks.filter(item=>!item.dueOn||item.dueOn<=now);
+    el('personal-today').innerHTML = list(todo.slice(0,6),'오늘 처리할 일이 없습니다.',true)+moreRows(todo.length-6,'‘할 일 전체’');
     const automated=automatedEvents(agenda).map(event=>({...event,title:planLabel[event.kind]+' · '+event.title}));
     const focus = tasks.filter(item=>item.focusOn>=now).map(item=>({
       ...item,title:'집중 · '+item.title,kind:'focus',dueOn:item.focusOn,dueTime:item.focusTime,
     })).sort(dateOrder);
-    el('personal-upcoming').innerHTML = list([...schedule,...automated,...focus].sort(dateOrder).slice(0,4),'예정된 일정이 없습니다.',true);
+    const upcoming=[...schedule,...automated,...focus].sort(dateOrder);
+    el('personal-upcoming').innerHTML = list(upcoming.slice(0,4),'예정된 일정이 없습니다.',true)+moreRows(upcoming.length-4,'‘일정 전체’');
     paintAgendaSummary(tasks,schedule,now);
     taskFilters.hidden=view!=='tasks';
     scheduleModes.hidden=view!=='schedule';
@@ -492,7 +635,7 @@
     paintSearch();
     paintWeek();
     if(view==='schedule')el('personal-automation-events').innerHTML=list([...focus,...automated].sort(dateOrder),'집중 시간이나 예약이 없습니다.',true);
-    el('personal-pinned').innerHTML = list(links.slice(0,5),'바로가기를 추가할 수 있습니다.',true);
+    el('personal-pinned').innerHTML = list(links.slice(0,5),'바로가기를 추가할 수 있습니다.',true)+moreRows(links.length-5,'‘바로가기 관리’');
     const kind = kinds[view];
     if(kind) {
       const rows = items.filter(item=>item.kind===kind&&(kind!=='task'||taskState==='all'||
@@ -509,6 +652,8 @@
     const changed = target!==view;
     view = target;
     if(view!=='schedule')feedClear();
+    // 홈을 떠나면 진행 중인 '최근 만든 결과' 조회를 끊는다(늦은 응답이 숨은 홈 카드를 고치지 않도록).
+    if(view!=='home'){homeCreateRead?.abort();homeCreateRead=null;}
     el('personal-title').textContent = names[view];
     const guide = view==='website-guide';
     const inGuide = guideViews.has(view);
@@ -521,7 +666,8 @@
       const current = nav.dataset.personalLink === active;
       nav.setAttribute('aria-current',current?'page':'false');
     }
-    const section = sectionByView.get(active) ?? active;
+    // 1단계 메뉴에 같은 이름이 있으면 그 메뉴를 표시한다(#create는 '만들기'). 나머지는 하위 메뉴가 속한 1단계로 묶는다.
+    const section = sectionLinks.some(link=>link.dataset.personalSection===active) ? active : sectionByView.get(active) ?? active;
     for (const link of sectionLinks) {
       const selected = link.dataset.personalSection === section;
       link.setAttribute('aria-current',selected ? (view===section?'page':'location') : 'false');
@@ -539,19 +685,72 @@
     }
     if(ready){
       paintItems();
-      if(view==='schedule')void loadWeek();
+      if(view==='schedule'){void loadWeek();void loadCalendarLinks();}
     }
-    if(view==='home'&&ready)void window.NuriWorkbench?.loadHome();
+    if(view==='home'&&ready){void window.NuriWorkbench?.loadHome();void loadHomeCreate();}
     if(view==='workbench'&&ready)void window.NuriWorkbench.mount();
     if(view==='connector-workflow'&&ready)void window.NuriConnectorWorkflow?.mount?.();
     if(view==='revenue'&&ready)void window.NuriPersonalRevenue?.mount?.();
+    if(view==='create'&&ready)void window.NuriPersonalCreate?.mount?.();
     if(visible==='sites'&&ready)void window.NuriPersonalSites?.mount?.();
     if(view==='files'&&ready) void window.NuriPersonalFiles?.mount?.();
     if(ready&&(view==='social'||view==='mail'))void window.NuriPersonalAutomation?.mount?.(view);
     if(ready&&view==='mail')window.NuriPersonalInbox?.mount?.();
+    resumeEditor();
     if(focus&&changed) {
       el('personal-title').focus({preventScroll:true});
       window.scrollTo({top:0,behavior:'instant'});
+    }
+  }
+
+  // 오늘 화면의 '최근 만든 결과': 오늘 화면이 보일 때만, 승인된 계정(ready)일 때만 불러온다.
+  // 기존 오늘 화면 그리기와 따로 돌고, 실패하면 아무것도 보여 주지 않는다(가짜 내용 없음).
+  const homeCreate = el('personal-home-create');
+  const createWhen = new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  let homeCreateRead = null;
+  function clearHomeCreate() {
+    homeCreateRead?.abort();
+    homeCreateRead = null;
+    homeCreate.hidden = true;
+    homeCreate.replaceChildren();
+  }
+  function paintHomeCreate(creations) {
+    const latest = creations.filter(item=>item?.status==='ready').sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+    const head = '<div class="personal-section-head"><h2 id="personal-home-create-title">최근 만든 결과</h2>'+
+      (latest?'<a href="#create" class="personal-link">만들기 열기</a>':'')+'</div>';
+    if(!latest){
+      homeCreate.innerHTML = head+'<p class="personal-empty personal-home-create-empty">'+
+        (creations.length?'완성된 결과가 아직 없습니다. ':'아직 만든 결과가 없습니다. ')+
+        '<a href="#create" class="personal-link">원클릭 만들기 열기</a></p>';
+      return;
+    }
+    // 시범 링크는 누리원 자체 경로(/try/토큰)만 쓴다. 다른 값이면 링크를 그리지 않는다.
+    const link = typeof latest.link==='string'&&/^\/try\/[\w-]{16,}$/.test(latest.link)?latest.link:'';
+    const expires = link&&latest.expiresAt&&!Number.isNaN(Date.parse(latest.expiresAt))?createWhen.format(new Date(latest.expiresAt)):'';
+    homeCreate.innerHTML = head+'<div class="personal-home-create-card">'+
+      '<p class="personal-home-create-title">'+esc(latest.title)+'</p>'+
+      '<p class="personal-row-meta">'+esc(latest.kindLabel)+' · '+(link?(expires?'링크 만료 '+esc(expires):'시범 링크 있음'):'시범 링크 꺼짐')+'</p>'+
+      (link?'<a class="btn primary" href="'+esc(link)+'" target="_blank" rel="noopener noreferrer" data-home-create-link>시범 링크 열기</a>':'')+
+      '</div>';
+  }
+  async function loadHomeCreate() {
+    const owner = accountId;
+    if(!homeCreate?.isConnected||!ready||!owner)return;
+    homeCreateRead?.abort();
+    const read = homeCreateRead = new AbortController();
+    try {
+      const response = await fetch('/api/personal/create',{cache:'no-store',credentials:'same-origin',signal:read.signal,headers:{'X-Personal-Account':owner}});
+      const result = response.ok ? await response.json() : null;
+      if(read.signal.aborted||homeCreateRead!==read||owner!==accountId||!ready||view!=='home')return;
+      if(!Array.isArray(result?.creations))throw Error('unavailable');
+      const wasHidden = homeCreate.hidden;
+      paintHomeCreate(result.creations);
+      homeCreate.hidden = false;
+      if(wasHidden&&view==='home')arrive(homeCreate);
+    } catch {
+      if(homeCreateRead===read&&!read.signal.aborted)clearHomeCreate();
+    } finally {
+      if(homeCreateRead===read)homeCreateRead=null;
     }
   }
 
@@ -574,7 +773,9 @@
     try {
       const result = await api(undefined,validation.signal);
       if(check!==checkNumber||document.visibilityState==='hidden')return;
+      drafts.confirm(result.account.id);
       if(accountId&&accountId!==result.account.id){
+        forget();
         items=[];
         location.reload();
         return;
@@ -603,12 +804,9 @@
       document.body.classList.remove('personal-revalidating');
       el('personal-message').textContent = '';
       syncProjects(result.projects||[]);
+      settleCreates();
       route();
-      if(suspendedEditor&&!saving){
-        suspendedEditor=false;
-        editor.showModal();
-        form.elements.title.focus();
-      }
+      drafts.settle();
     } catch(error) {
       if(check!==checkNumber)return;
       el('personal-message').textContent = error.message;
@@ -619,6 +817,9 @@
   }
 
   function openEditor(item,kind,draft=item) {
+    // 다른 메뉴에서 새 편집창을 열면, 아직 되살리지 못한 입력은 따로 옮겨 두었다가 원래 메뉴에서 되살린다.
+    if(suspendedEditor&&!suspendedEditor.draft)suspendedEditor.draft={item:currentItem,kind:editorKind,
+      values:[...form.elements].filter(field=>field.name).map(field=>[field.name,field.value]),content:JSON.stringify(editorFields())};
     currentItem = item;
     editorKind = kind;
     form.reset();
@@ -643,6 +844,59 @@
     form.elements.title.focus();
   }
 
+  // 탭을 떠나며 닫은 편집창을 입력 그대로 다시 연다. 저장이 아직 진행 중이면 잠긴 채 열리고, 성공하면 닫히고 실패하면 이유를 보여 준다.
+  function resumeEditor() {
+    if(!suspendedEditor||!ready||editor.open||suspendedEditor.view!==view)return;
+    const {draft}=suspendedEditor;
+    suspendedEditor=null;
+    if(draft){
+      openEditor(draft.item,draft.kind);
+      for(const [name,value] of draft.values)form.elements[name].value=value;
+      return;
+    }
+    editor.showModal();
+    form.elements.title.focus();
+  }
+  // 다른 계정·로그아웃·세션 만료: 보관한 입력과 이 문서에 남은 입력을 모두 버린다.
+  function forget() {
+    drafts.clear();
+    try{localStorage.removeItem('nuri-one-resume');}catch{}
+    suspendedEditor=null;
+    lastCreate.clear();
+    for(const target of [form,searchForm,el('personal-quick')])target.reset?.();
+  }
+  // 저장 응답이 끊긴 뒤 같은 내용으로 다시 누르면 같은 ID를 보내 서버가 한 건으로 처리하게 한다.
+  const lastCreate = new Map();
+  function createId(slot,fields) {
+    const content = JSON.stringify(fields), last = lastCreate.get(slot);
+    if(last?.content===content)return last.id;
+    const id = crypto.randomUUID();
+    lastCreate.set(slot,{content,id});
+    return id;
+  }
+  function editorFields() {
+    const values = new FormData(form), kind = editorKind;
+    return {kind,title:values.get('title'),detail:(kind==='link'?values.get('url'):values.get('detail'))||'',
+      dueOn:['task','schedule'].includes(kind)?values.get('dueOn')||null:null,
+      dueTime:kind==='schedule'?values.get('dueTime')||null:null,projectId:values.get('projectId')||null};
+  }
+  // 응답을 잃은 추가가 새 목록에 보이면 이미 끝난 일이다. ID를 지워 같은 제목을 일부러 다시 추가할 수 있게 하고, 그대로 남은 입력은 비운다.
+  function settleCreates() {
+    if(saving)return;
+    for(const [slot,{content,id}] of lastCreate){
+      if(!items.some(item=>item.id===id))continue;
+      lastCreate.delete(slot);
+      const quick = el('personal-quick'), pending = suspendedEditor?.draft;
+      if(slot==='quick'&&JSON.parse(content).title===quick.elements.title.value)quick.reset();
+      else if(slot==='editor'&&(pending?!pending.item&&pending.content===content:
+        (editor.open||suspendedEditor)&&!currentItem&&JSON.stringify(editorFields())===content)){
+        suspendedEditor=null;
+        if(!pending&&editor.open)editor.close();
+      } else continue;
+      el('personal-message').textContent = '방금 추가한 내용은 저장되어 있습니다.';
+    }
+  }
+
   const lockControls = (target,locked) => target.querySelectorAll('button').forEach(button=>{button.disabled=locked;});
   el('personal-quick').addEventListener('submit',async event=>{
     event.preventDefault();
@@ -651,11 +905,13 @@
     saving = true;
     lockControls(quick,true);
     try {
-      saveLocal(await api({action:'create',id:crypto.randomUUID(),kind:event.submitter?.value==='note'?'note':'task',title:quick.elements.title.value}));
+      const fields = {kind:event.submitter?.value==='note'?'note':'task',title:quick.elements.title.value};
+      saveLocal(await api({action:'create',id:createId('quick',fields),...fields}));
+      lastCreate.delete('quick');
       quick.reset();
       quick.elements.title.focus();
     } catch(error) {el('personal-message').textContent = error.message;}
-    finally {saving=false;lockControls(quick,false);}
+    finally {saving=false;lockControls(quick,false);settleCreates();}
   });
 
   form.addEventListener('submit',async event=>{
@@ -664,19 +920,16 @@
     saving = true;
     lockControls(form,true);
     try {
-      const values = new FormData(form);
-      const kind = editorKind;
-      const title = values.get('title');
-      const detail = (kind==='link'?values.get('url'):values.get('detail'))||'';
-      const dueOn = ['task','schedule'].includes(kind)?values.get('dueOn')||null:null;
-      const dueTime = kind==='schedule'?values.get('dueTime')||null:null;
+      const fields = editorFields();
       const change = currentItem?{action:'update',id:currentItem.id,version:currentItem.version,done:currentItem.done}:
-        {action:'create',id:crypto.randomUUID()};
-      saveLocal(await api({...change,kind,title,detail,dueOn,dueTime,projectId:values.get('projectId')||null}));
+        {action:'create',id:createId('editor',fields)};
+      saveLocal(await api({...change,...fields}));
+      if(!currentItem)lastCreate.delete('editor');
+      suspendedEditor=null;
       editor.close();
       (el('personal-add').hidden?week.querySelector('[data-week-action=add]'):el('personal-add')).focus();
     } catch(error) {el('personal-editor-message').textContent = error.message;}
-    finally {saving=false;lockControls(form,false);}
+    finally {saving=false;lockControls(form,false);settleCreates();resumeEditor();}
   });
 
   document.addEventListener('click',async event=>{
@@ -741,11 +994,11 @@
     const destination=Object.keys(kinds).find(key=>kinds[key]===item.kind);
     if(location.hash!=='#'+destination)history.pushState(null,'','#'+destination);
     route();
-    openEditor(item,item.kind);
+    if(!editor.open)openEditor(item,item.kind);
   });
 
   el('personal-reload').addEventListener('click',load);
-  el('personal-add').addEventListener('click',()=>{if(ready)openEditor(null,kinds[view]);});
+  el('personal-add').addEventListener('click',()=>{if(ready&&!saving)openEditor(null,kinds[view]);});
   el('personal-editor-close').addEventListener('click',()=>editor.close());
   editor.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
   el('personal-logout').addEventListener('click',async()=>{
@@ -753,9 +1006,8 @@
       const result = await fetch('/api/auth',{method:'DELETE'});
       const response=await result.json().catch(()=>null);
       if(!result.ok&&!response?.localCleared) throw Error('로그아웃을 다시 시도해 주세요.');
-      searchForm.reset();
-      suspendedEditor=false;
       mask();
+      forget();
       items=[];
       agenda=[];
       projects=[];
@@ -764,9 +1016,19 @@
       location.assign('/login');
     } catch(error) {el('personal-message').textContent = error.message;}
   });
+  // 화면을 켜 둔 채 자정(한국 시간)을 넘기면 상단 날짜와 오늘 기준 목록을 새 날짜로 다시 그린다.
   const date = el('personal-date');
-  date.dateTime = day();
-  date.textContent = dateFormatter.format(new Date());
+  let dateTimer = 0;
+  function paintDate() {
+    const now = day(), changed = !!date.dateTime&&date.dateTime!==now;
+    date.dateTime = now;
+    date.textContent = dateFormatter.format(new Date());
+    if(changed&&ready)paintItems();
+    if(typeof setTimeout!=='function')return;
+    clearTimeout(dateTimer);
+    dateTimer = setTimeout(paintDate,Math.max(1000,+dateAt(addDays(now,1))-Date.now()+500));
+  }
+  paintDate();
   el('personal-start-ai')?.addEventListener('click',()=>{if(ready)el('personal-ai-open').click();});
   window.addEventListener('hashchange',()=>{if(location.pathname==='/personal')route(true);});
   // 같은 출처·같은 경로(/personal)의 링크는 문서를 다시 불러오지 않고 route()로 처리한다.
@@ -798,9 +1060,11 @@
     el('personal-main').focus();
   });
   function mask(){
+    if(ready)drafts.mark(accountId);
     checkNumber++;
     activeCheck?.abort();
     weekRead?.controller.abort();weekRead=null;weekAgenda=null;
+    clearCalendarLinks();
     feedClear();
     el('personal-week-status').textContent='';
     el('personal-search-results').replaceChildren();
@@ -813,17 +1077,20 @@
     window.NuriPersonalInbox?.suspend?.();
     window.NuriPersonalSites?.suspend?.();
     window.NuriPersonalRevenue?.suspend?.();
+    window.NuriPersonalCreate?.suspend?.();
+    clearHomeCreate();
     window.NuriConnectorWorkflow?.suspend?.();
     window.NuriPersonalAI?.suspend?.();
     window.NuriWorkbench?.suspend();
-    if(editor.open){suspendedEditor=!saving;editor.close();}
+    if(editor.open){suspendedEditor={view};editor.close();}
   }
-  function checkAccount(){mask();route();void load();}
+  function checkAccount(){mask();paintDate();route();void load();}
   function reviewDraft(kind,draft){
     if(!ready||saving||editor.open||!['task','schedule','note'].includes(kind))return false;
     const destination=Object.keys(kinds).find(key=>kinds[key]===kind);
     if(location.hash!=='#'+destination)history.pushState(null,'','#'+destination);
     route();
+    if(editor.open)return false;
     openEditor(null,kind,draft);
     return true;
   }

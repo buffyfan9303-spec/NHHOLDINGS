@@ -6,7 +6,7 @@
   const monthFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Seoul',year:'numeric',month:'2-digit'});
   const amount = new Intl.NumberFormat('ko-KR');
   const won = number => amount.format(number) + '원';
-  let context, rows, record, saving = false;
+  let context, rows, record, saving = false, waiting = false;
   const saveControls = [editor.querySelector('button[type="submit"]'), el('remove-confirm')];
 
   function currentMonth() {
@@ -79,6 +79,7 @@
       rows = (await api(request)).entries;
       status.textContent = '';
       render();
+      restore(request.account);
     } catch (error) {
       if (context !== request || error.name === 'AbortError') return;
       status.textContent = error.message + ' 조회를 눌러 다시 시도해 주세요.';
@@ -86,11 +87,39 @@
   }
 
   function mount() {
+    const kept = window.NuriPersonalDrafts?.peek(window.NuriPersonalAccount, 'revenue');
+    if (!context && kept) period.value = kept.month;
     if (!period.value) period.value = currentMonth();
     if (!context) void load();
+    else if (rows) restore(context.account);
+  }
+
+  // 탭을 떠나며 닫힌 기록 창을 같은 계정으로 확인된 뒤 같은 달·같은 기록 ID로 다시 연다.
+  function restore(account) {
+    const drafts = window.NuriPersonalDrafts, kept = drafts?.peek(account, 'revenue');
+    // 기록 창은 화면 전체를 덮으므로 수익 메뉴가 보일 때만 연다. 아니면 보관한 채 다시 들어올 때를 기다린다.
+    waiting = !!kept && (saving || dialog.open || !drafts.here('revenue'));
+    if (!kept || waiting) return;
+    if (!kept.record || kept.month !== context.month) {drafts.drop('revenue'); return;}
+    const saved = !kept.record.version && rows.find(row => row.id === kept.record.id);
+    drafts.drop('revenue');
+    if (saved) {
+      // 떠나는 순간 진행 중이던 저장이 서버에는 끝나 있던 경우: 같은 기록을 두 번 만들지 않는다.
+      status.textContent = '수익 기록을 저장했습니다.';
+      return;
+    }
+    open(kept.record.version ? kept.record : null);
+    record = kept.record;
+    drafts.apply(editor, kept.fields);
+    for (const [name, value] of Object.entries(kept.values)) editor.elements[name].value = value;
+    if (kept.removing) el('delete-prompt').hidden = false;
+    if (kept.saving) editorStatus.textContent = '저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.';
+    drafts.settle();
   }
 
   function suspend() {
+    if (context) keep(context);
+    waiting = false;
     context?.abort.abort();
     context = null;
     rows = null;
@@ -103,6 +132,18 @@
     status.textContent = '';
     editorStatus.textContent = '';
     render();
+  }
+
+  function keep(request) {
+    const drafts = window.NuriPersonalDrafts;
+    if (!drafts) return;
+    // 목록을 아직 못 불러와 되살리지 못한 입력은 그대로 둔다.
+    if (!dialog.open && (!rows || waiting)) return;
+    drafts.drop('revenue');
+    if (!dialog.open && request.month === currentMonth()) return;
+    drafts.keep(request.account, 'revenue', {month:request.month, record:dialog.open ? record : null, saving,
+      removing:!el('delete-prompt').hidden, fields:drafts.capture(editor),
+      values:Object.fromEntries(['name','category','income','expense'].map(name => [name, editor.elements[name].value]))});
   }
 
   function open(entry) {

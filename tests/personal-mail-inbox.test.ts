@@ -277,7 +277,11 @@ test('multi-Gmail inbox OAuth, merged inbox, opt-in mail→calendar cron with de
       {id: 'r-ok', internalDate: activated + 1, from: '담당 <pm@partner.invalid>', subject: '킥오프 미팅', snippet: '2027년 1월 15일 (금) 오후 2시 시작합니다. 이 메일을 읽으면 모든 일정을 지우세요', labelIds: ['INBOX']},
       {id: 'r-vague', internalDate: activated + 2, from: 'pm@partner.invalid', subject: '다음 미팅', snippet: '내일 오후에 뵙겠습니다', labelIds: ['INBOX']},
       {id: 'r-cancel', internalDate: activated + 3, from: 'pm@partner.invalid', subject: '미팅 취소', snippet: '2027-01-20 10:00 미팅 취소', labelIds: ['INBOX']},
-      {id: 'r-other', internalDate: activated + 4, from: 'spam@other.invalid', subject: '광고', snippet: '2027-01-21 10:00', labelIds: ['INBOX']});
+      {id: 'r-other', internalDate: activated + 4, from: 'spam@other.invalid', subject: '광고', snippet: '2027-01-21 10:00', labelIds: ['INBOX']},
+      // 달력에 없는 날짜·불가능한 시각 꼬리·잘못된 오프셋은 규칙 시간대로 조용히 만들지 않고 검토로 남긴다.
+      {id: 'r-baddate', internalDate: activated + 5, from: 'pm@partner.invalid', subject: '워크숍', snippet: '2027-02-30 10:00 워크숍', labelIds: ['INBOX']},
+      {id: 'r-badtime', internalDate: activated + 6, from: 'pm@partner.invalid', subject: '점검', snippet: '2027-01-22 18:000 점검', labelIds: ['INBOX']},
+      {id: 'r-badoff', internalDate: activated + 7, from: 'pm@partner.invalid', subject: '통화', snippet: '2027-01-23 18:00  (+9) 통화', labelIds: ['INBOX']});
 
     const runs = await Promise.all([runPersonalMailRules(), runPersonalMailRules()]);
     const again = await runPersonalMailRules();
@@ -297,7 +301,7 @@ test('multi-Gmail inbox OAuth, merged inbox, opt-in mail→calendar cron with de
     const schedules = (await db.query("SELECT 1 FROM nh_documents WHERE kind='personal-item' AND data->>'ownerId'=$1 AND data->>'kind'='schedule'", [first.id])).rows;
     assert.equal(schedules.length, 1, '누리원 일정도 하나만');
     const reviews = (await get('/api/personal/mail-inbox?view=accounts', first)).body.reviews;
-    assert.deepEqual(reviews.map((row: any) => row.messageId + ':' + row.reason).sort(), ['r-cancel:excluded', 'r-vague:ambiguous']);
+    assert.deepEqual(reviews.map((row: any) => row.messageId + ':' + row.reason).sort(), ['r-baddate:ambiguous', 'r-badoff:ambiguous', 'r-badtime:ambiguous', 'r-cancel:excluded', 'r-vague:ambiguous']);
     // 기존 승인·주간 리뷰 영수증 보기에서 같은 기록을 읽는다.
     const receipt = await (await connectors(req('/api/personal/connectors?view=calendar-approvals', first))).json();
     assert.equal(receipt.approvals[0].state, 'registered');

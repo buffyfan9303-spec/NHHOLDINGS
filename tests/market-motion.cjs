@@ -1,6 +1,20 @@
 'use strict';
-const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=require('@playwright/test');
-const base=process.env.TEST_ORIGIN||'http://127.0.0.1:3120';
+const assert=require('node:assert/strict'),fs=require('node:fs'),{spawn}=require('node:child_process'),{createServer}=require('node:net'),{chromium}=require('@playwright/test');
+let base=process.env.TEST_ORIGIN;
+// Sample products only exist on a preview server; `next start` runs in live mode and hides them.
+// Without TEST_ORIGIN this starts its own credential-free dev server on the local embedded database.
+async function startServer(){
+ const port=await new Promise(done=>{const probe=createServer().listen(0,'127.0.0.1',()=>{const {port}=probe.address();probe.close(()=>done(port));});});
+ base='http://127.0.0.1:'+port;
+ const server=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port',String(port)],
+  {detached:true,stdio:['ignore','ignore','inherit'],env:{PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:'1',MARKET_MODE:'preview',MARKET_ORIGIN:base,DATABASE_URL:''}});
+ const stop=()=>{try{process.kill(-server.pid);}catch{}};
+ for(const until=Date.now()+120_000;Date.now()<until&&server.exitCode===null;){
+  if(await fetch(base+'/api/catalog',{signal:AbortSignal.timeout(60_000)}).then(r=>r.ok,()=>false))return stop;
+  await new Promise(done=>setTimeout(done,500));
+ }
+ stop();throw new Error('preview server did not start (is another `next dev` running in this folder? then set TEST_ORIGIN)');
+}
 async function checkTextMotion(page,action){
  await page.evaluate(()=>{window.textMotion=[];window.textMotionDone=false;const end=performance.now()+400;function sample(){for(const animation of document.getAnimations()){const effect=animation.effect;if(effect?.target?.matches('.main,.product-grid,.pdp-content,.pdp-image')||effect?.pseudoElement?.includes('market-'))window.textMotion.push(...effect.getKeyframes());}if(performance.now()<end)requestAnimationFrame(sample);else window.textMotionDone=true;}requestAnimationFrame(sample);});
  await action();await page.waitForFunction(()=>window.textMotionDone);
@@ -13,27 +27,29 @@ async function checkTouchBanner(browser,width){
   await page.goto(base+'/');await page.locator('.hero-campaign').waitFor();const cdp=await context.newCDPSession(page);
   const active=()=>page.locator('.hero-controls button[aria-pressed=true]').getAttribute('aria-label');
   async function gesture(from,to,cancel=false){await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:from.x,y:from.y}]});for(let step=1;step<=8;step++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:from.x+(to.x-from.x)*step/8,y:from.y+(to.y-from.y)*step/8}]});await cdp.send('Input.dispatchTouchEvent',{type:cancel?'touchCancel':'touchEnd',touchPoints:[]});}
-  const box=await page.locator('.hero-campaign').boundingBox(),left={x:box.x+45,y:box.y+box.height*.7},right={x:box.x+box.width-45,y:left.y};
+  // The banner sits below the lounge hero, so bring it on screen and measure again after every scroll.
+  let left,right;const aim=async()=>{const banner=page.locator('.hero-campaign');await banner.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));const box=await banner.boundingBox();left={x:box.x+45,y:box.y+box.height*.7};right={x:box.x+box.width-45,y:left.y};};
+  await aim();
   assert((await active()).startsWith('1번'));await gesture(right,left);await page.waitForFunction(()=>document.querySelector('.hero-controls button[aria-pressed=true]')?.getAttribute('aria-label').startsWith('2번'));await gesture(left,right);await page.waitForFunction(()=>document.querySelector('.hero-controls button[aria-pressed=true]')?.getAttribute('aria-label').startsWith('1번'));
   await gesture(right,{x:right.x-20,y:right.y});assert((await active()).startsWith('1번'),'short gesture must not switch');
   await gesture(right,left,true);assert((await active()).startsWith('1번'),'canceled gesture must not switch');
-  const link=await page.locator('.hero-frame.is-active .hero-link').boundingBox();await gesture({x:link.x+link.width-20,y:link.y+link.height/2},{x:link.x+10,y:link.y+link.height/2});assert.equal(new URL(page.url()).pathname,'/','swiping a banner link must not navigate');assert((await active()).startsWith('2번'));
-  await gesture(right,{x:right.x,y:right.y-110});assert((await active()).startsWith('2번'),'vertical scrolling must not switch');assert(await page.evaluate(()=>scrollY>0),'vertical page scrolling must remain native');
+  await aim();const link=await page.locator('.hero-frame.is-active .hero-link').boundingBox();await gesture({x:link.x+link.width-20,y:link.y+link.height/2},{x:link.x+10,y:link.y+link.height/2});assert.equal(new URL(page.url()).pathname,'/','swiping a banner link must not navigate');assert((await active()).startsWith('2번'));
+  await aim();const before=await page.evaluate(()=>scrollY);await gesture(right,{x:right.x,y:right.y-110});await page.waitForFunction(y=>scrollY>y,before);assert((await active()).startsWith('2번'),'vertical scrolling must not switch');
   await page.reload();await page.locator('.hero-campaign').waitFor();await page.locator('.hero-frame.is-active .hero-link').tap();await page.waitForURL('**/search?category=clicker');
   await page.goto(base+'/');await page.locator('.hero-campaign').waitFor();await page.getByRole('button',{name:'2번 배너:',exact:false}).tap();assert((await active()).startsWith('2번'),'selector tap must work');
-  await page.emulateMedia({reducedMotion:'reduce'});await gesture(right,left);assert((await active()).startsWith('1번'),'swipe must work with reduced motion');
+  await page.emulateMedia({reducedMotion:'reduce'});await aim();await gesture(right,left);assert((await active()).startsWith('1번'),'swipe must work with reduced motion');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' touch overflow');
   if(width===390)await page.screenshot({path:'artifacts/market/mobile-swipe-fixed.png'});
   assert.deepEqual(errors,[],width+' touch console errors');
  }finally{await context.close();}
 }
 async function main(){
- const catalog=await fetch(base+'/api/catalog').then(r=>r.json()),product=catalog.products.find(p=>p.category==='clicker'&&p.variants.some(v=>v.stock>0));assert(product);
- const browser=await chromium.launch({headless:true}),page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});let screens=0;
+ const catalog=await fetch(base+'/api/catalog').then(r=>r.json()),product=catalog.products.find(p=>p.category==='clicker'&&p.variants.some(v=>v.stock>0));assert(product,'a published in-stock clicker product is required: run against a preview server, not `next start`');
+ const browser=await chromium.launch({headless:true,...(fs.existsSync(chromium.executablePath())?{}:{channel:'chrome'})}),page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});let screens=0;
  fs.mkdirSync('artifacts/market',{recursive:true});
  try{
   for(const width of [320,390,768,1024,1440,1920]){await page.setViewportSize({width,height:960});for(const route of ['/','/search?category=clicker','/product/'+product.slug,'/cart','/wishlist','/my','/policy/shipping','/nurimarket/login']){await page.goto(base+route);await page.locator(route.includes('login')?'form':'.header').waitFor();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' '+route+' overflow');screens++;}
-   await page.goto(base+'/');await page.locator('.hero-campaign').waitFor();assert.equal(await page.locator('.market-shell').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(255, 255, 255)');assert.equal(await page.locator('.market-shell').evaluate(e=>getComputedStyle(e).colorScheme),'light');
+   await page.goto(base+'/');await page.locator('.hero-campaign').waitFor();assert.equal(await page.locator('.market-shell').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(231, 220, 208)');assert.equal(await page.locator('.market-shell').evaluate(e=>getComputedStyle(e).colorScheme),'light');
    for(const n of [1,2]){await page.getByRole('button',{name:n+'번 배너:',exact:false}).click();await page.evaluate(async()=>{await document.fonts.ready;await Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getTiming().iterations)).map(a=>a.finished.catch(()=>{})));});assert.equal(await page.locator('.hero-frame.is-active').count(),1);assert.equal(await page.locator('.hero-frame:not(.is-active)').getAttribute('inert'),'');const copy=await page.locator('.hero-frame.is-active .hero-copy').boundingBox(),controls=await page.locator('.hero-controls').boundingBox();assert(copy.y+copy.height<=controls.y+2,width+' banner overlaps controls');screens++;}
    if(width===390||width===1440){await page.getByRole('button',{name:'1번 배너:',exact:false}).click();await page.evaluate(async()=>{scrollTo(0,0);await Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getTiming().iterations)).map(a=>a.finished.catch(()=>{})));});await page.screenshot({path:'artifacts/market/home-'+width+'.png',fullPage:false});}
   }
@@ -54,7 +70,7 @@ async function main(){
   await page.goto(base+'/product/'+product.slug);await page.locator('.pdp-tabs').getByRole('button',{name:'리뷰',exact:true}).click();await page.locator('.pdp-tabs').getByRole('button',{name:'상품정보',exact:true}).press('Enter');assert.equal(await page.locator('.pdp-content').evaluate(e=>e.getAnimations().length),0,'keyboard input cancels running pointer fade');
   await page.evaluate(({product,variant})=>{localStorage.setItem('nuri-market-cart',JSON.stringify([{variantId:variant,quantity:1}]));localStorage.setItem('nuri-market-wishlist',JSON.stringify([product]));},{product:product.id,variant:product.variants.find(v=>v.stock>0).id});
   for(const width of [320,390,768,1440]){await page.setViewportSize({width,height:960});for(const route of ['/cart','/checkout','/wishlist']){await page.goto(base+route);await page.locator(route==='/cart'?'.cart-item':route==='/checkout'?'.checkout-form':'.product-card').waitFor();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' populated '+route+' overflow');if(route==='/checkout'){assert.equal(await page.locator('.order-summary .primary').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(17, 17, 17)');if(width<=760)assert(await page.locator('.field input').evaluateAll(elements=>elements.every(e=>parseFloat(getComputedStyle(e).fontSize)>=16)),'mobile checkout input prevents focus zoom');}screens++;}}
-  assert.deepEqual(errors,[]);const report={base,at:new Date().toISOString(),screens,touchWidths:[320,390,430],consoleErrors:errors.length,checks:['white storefront with black accents','banner inert slides and no control overlap','6 responsive widths','rapid category changes','product navigation and browser back','URL/category/history synchronization','search clear and empty state','named dialog and trigger focus restore','keyboard reveal skipped and pointer fade canceled','reduced motion','text transitions without resizing or transforms','native touch swipe both directions','short and canceled swipe ignored','swiping link does not navigate, tap does','vertical scrolling preserved','market login light and ONE login dark','mobile search and checkout input focus sizing','populated cart checkout and wishlist']};fs.writeFileSync('artifacts/market/report.json',JSON.stringify(report,null,2));console.log(report);
+  assert.deepEqual(errors,[]);const report={base,at:new Date().toISOString(),screens,touchWidths:[320,390,430],consoleErrors:errors.length,checks:['lounge home palette with light scheme','banner inert slides and no control overlap','6 responsive widths','rapid category changes','product navigation and browser back','URL/category/history synchronization','search clear and empty state','named dialog and trigger focus restore','keyboard reveal skipped and pointer fade canceled','reduced motion','text transitions without resizing or transforms','native touch swipe both directions','short and canceled swipe ignored','swiping link does not navigate, tap does','vertical scrolling preserved','market login light and ONE login dark','mobile search and checkout input focus sizing','populated cart checkout and wishlist']};fs.writeFileSync('artifacts/market/report.json',JSON.stringify(report,null,2));console.log(report);
  }finally{await browser.close();}
 }
-main().catch(e=>{console.error(e.name+': '+e.message);process.exitCode=1;});
+(async()=>{const stop=base?null:await startServer();try{await main();}finally{stop?.();}})().catch(e=>{console.error(e.stack||e.name+': '+e.message);process.exitCode=1;});

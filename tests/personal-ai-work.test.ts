@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 import {NextRequest} from 'next/server';
@@ -27,13 +28,16 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
   for(const [i,id] of ids.entries())await db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','access',$1,$2)",[
     id,JSON.stringify({email:email(id),status:i===2?'pending':'approved',scope:'personal'}),
   ]);
+  let onInsert:((args:unknown[])=>void)|null=null;
   g.nhPool={query:async (statement:string,args:unknown[]=[])=>{
+    if(/^\s*INSERT/i.test(statement))onInsert?.(args);
     const result=await db.query(statement,args);
     return {...result,rowCount:result.rows.length||result.affectedRows};
   }};
 
   let calls=0;
   let providerInput='';
+  let upstreamStopped=false,asked:(()=>void)|null=null;
   t.mock.method(globalThis,'fetch',async (input:string,init?:RequestInit)=>{
     if(input===auth+'/auth/v1/user'){
       const token=new Headers(init?.headers).get('Authorization')?.slice(7)||'';
@@ -43,6 +47,10 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
     assert.equal(input,'https://api.openai.com/v1/responses');
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer api-fixture-one');
     calls++;
+    if(String(init?.body).includes('멈춤 테스트')){
+      asked?.();
+      return new Promise<Response>((_,reject)=>init!.signal!.addEventListener('abort',()=>{upstreamStopped=true;reject(init!.signal!.reason);},{once:true}));
+    }
     providerInput=String(init?.body);
     const payload=JSON.parse(providerInput);
     if(payload.stream){
@@ -118,4 +126,55 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
   assert.equal((await (await history(request('/api/personal/ai/chat',ids[0]))).json()).messages.length,5);
   assert.equal((await (await history(request('/api/personal/ai/chat',ids[1]))).json()).messages.length,0);
   assert.equal(calls,5);
+
+  // 중단: 화면에서 멈추면 AI 호출도 멈추고 아무것도 저장하지 않는다.
+  const messages=async()=>(await (await history(request('/api/personal/ai/chat',ids[0]))).json()).messages;
+  const until=async(check:()=>boolean|Promise<boolean>)=>{for(let i=0;i<200;i++){if(await check())return;await new Promise(done=>setTimeout(done,10));}assert.fail('timed out');};
+  const stoppable=async(mode:string,prompt:string,stop:AbortController)=>chat(new NextRequest(origin+'/api/personal/ai/chat',{method:'POST',signal:stop.signal,headers:{
+    Origin:origin,Cookie:'nh_access='+ids[0],'X-Personal-Account':ids[0],'Content-Type':'application/json'},body:JSON.stringify({mode,prompt,provider:'openai'})}));
+  for(const mode of ['chat','task']){
+    const stop=new AbortController();upstreamStopped=false;
+    const started=new Promise<void>(resolve=>{asked=resolve;});
+    const response=await stoppable(mode,'멈춤 테스트',stop);
+    await started;stop.abort();
+    await response.text().catch(()=>'');
+    assert.equal(upstreamStopped,true,mode+' stops the provider call');
+    assert.equal((await messages()).length,5,mode+' stores nothing after a stop');
+  }
+  // 할 일을 만드는 순간에 멈춰도 만든 일과 대화 기록이 함께 남는다(기록 없는 할 일이 생기지 않게).
+  const late=new AbortController(),before=(await personalWorkspace(ids[0]).list()).length;
+  onInsert=()=>{onInsert=null;late.abort();};
+  const partial=await stoppable('task','회의 준비 한 번 더',late);
+  await partial.text().catch(()=>'');
+  await until(async()=>(await messages()).length===6);
+  assert.equal((await personalWorkspace(ids[0]).list()).length,before+1);
+  assert.equal((await messages()).some((message:{action?:{kind:string},prompt:string})=>message.prompt==='회의 준비 한 번 더'&&message.action?.kind==='task'),true);
+  // 같은 요청 ID를 다시 보내면 AI도 다시 부르지 않고 저장된 결과를 돌려준다. 실패한 요청은 다시 받을 수 있다.
+  const requestId='00000000-0000-4000-8000-0000000000aa';
+  const now=Date.now;Date.now=()=>now()+61_000; // past the per-minute chat limit used up above
+  const repeat=(id=ids[0],mode='task',key:unknown=requestId)=>chat(request('/api/personal/ai/chat',id,{method:'POST',body:{mode,prompt:'같은 요청',provider:'openai',requestId:key}}));
+  const tasks=async()=>(await personalWorkspace(ids[0]).list()).length,start=await tasks(),spent=calls;
+  const first=await(await repeat()).text(),second=await(await repeat()).text();
+  const doneOf=(text:string)=>JSON.parse(text.split('event: done\ndata: ')[1].split('\n')[0]).message;
+  assert.deepEqual(doneOf(second),doneOf(first));
+  assert.equal(await tasks(),start+1);assert.equal(calls,spent+1);
+  assert.equal((await repeat(ids[0],'task','bad')).status,400);
+  const mark=(data:string,age:string)=>db.query("UPDATE nh_documents SET data=$1,updated=now()-$2::interval WHERE kind='personal-ai-request' AND id=$3",[data,age,ids[0]+':'+requestId]);
+  await mark(JSON.stringify({ownerId:ids[0]}),'10 seconds');
+  assert.equal((await repeat()).status,425,'a request still being handled is not run twice');
+  assert.equal(await tasks(),start+1);
+  await mark(JSON.stringify({ownerId:ids[0]}),'3 minutes');
+  assert.match(await(await repeat()).text(),/event: done/,'a killed request can be taken over');
+  assert.equal(await tasks(),start+2);
+  const failedId='00000000-0000-4000-8000-0000000000bb',stopped=new AbortController();
+  const begun=new Promise<void>(resolve=>{asked=resolve;});
+  const cut=await chat(new NextRequest(origin+'/api/personal/ai/chat',{method:'POST',signal:stopped.signal,headers:{
+    Origin:origin,Cookie:'nh_access='+ids[0],'X-Personal-Account':ids[0],'Content-Type':'application/json'},body:JSON.stringify({mode:'task',prompt:'멈춤 테스트',provider:'openai',requestId:failedId})}));
+  await begun;stopped.abort();await cut.text().catch(()=>'');
+  await until(async()=>!(await db.query("SELECT 1 FROM nh_documents WHERE kind='personal-ai-request' AND id=$1",[ids[0]+':'+failedId])).rows.length);
+  assert.equal(await tasks(),start+2,'a stopped request stores nothing and frees its ID');
+  Date.now=now;
+  // 서버 취소 설정은 채팅에만 켠다. 원클릭 만들기는 화면을 떠나도 끝까지 만들고 저장해야 한다.
+  const deployment=JSON.parse(readFileSync('vercel.json','utf8'));
+  assert.deepEqual(deployment.functions,{'src/app/api/personal/ai/chat/route.ts':{supportsCancellation:true}});
 });

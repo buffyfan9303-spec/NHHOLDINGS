@@ -1,6 +1,6 @@
 import {NextRequest,NextResponse} from 'next/server';
 import {authCookies,authRequest,identity,isOwner} from '@/lib/auth';
-import {body,hash,limit,requireOrigin,MarketError,failure} from '@/lib/security';
+import {body,clientSource,sharedLimit,requireOrigin,MarketError,failure} from '@/lib/security';
 
 export const dynamic = 'force-dynamic';
 const headers = {'Cache-Control':'private, no-store'};
@@ -22,8 +22,7 @@ export async function POST(req:NextRequest) {
    if (!isOwner(user)) throw new MarketError('운영자로 로그인한 뒤 등록할 수 있습니다.',user ? 403 : 401);
    token = req.cookies.get('nh_access')!.value;
   }
-  const source=req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-  limit('one-passkey:'+hash(source),30);
+  await sharedLimit('one-passkey:'+clientSource(req),30);
   if (verify && (typeof input.challengeId !== 'string' || !/^[a-f0-9-]{36}$/i.test(input.challengeId) || !input.credential || typeof input.credential !== 'object' || Array.isArray(input.credential))) {
    throw new MarketError('패스키 응답을 확인해주세요.');
   }

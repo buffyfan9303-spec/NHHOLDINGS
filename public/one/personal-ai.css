@@ -18,13 +18,11 @@
   margin:0;
   padding:clamp(13px,3vw,20px);
   overflow:hidden;
+  z-index:20;
   border:1px solid var(--line);
   border-radius:0;
   background:var(--surface);
   color:var(--ink);
-}
-.personal-ai-dock[open] {
-  display:grid;
   grid-template:
     "head" auto
     "settings" auto
@@ -32,6 +30,7 @@
     "history" minmax(0,1fr)
     "compose" auto / minmax(0,1fr);
 }
+.personal-ai-dock[open] {display:grid}
 .personal-ai-dock::backdrop {
   background:rgb(11 18 16 / .52);
 }
@@ -102,6 +101,16 @@
   white-space:pre-wrap;
   overflow-wrap:anywhere;
 }
+.personal-ai-text {color:var(--ink);overflow-wrap:anywhere}
+.personal-ai-text :is(h3,h4,h5,h6) {margin:10px 0 0;color:var(--ink);font-size:14px;font-weight:700;line-height:1.45}
+.personal-ai-text :is(h3,h4) {font-size:15px}
+.personal-ai-text :is(ul,ol) {margin:4px 0 0;padding-inline-start:1.5em}
+.personal-ai-text>ul {list-style:disc}
+.personal-ai-text li {margin-top:2px;white-space:pre-wrap}
+.personal-ai-text code {padding:1px 4px;border-radius:4px;background:var(--inset);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
+.personal-ai-text pre {margin:6px 0 0;padding:9px 11px;border-radius:7px;background:var(--inset);overflow-x:auto}
+.personal-ai-text pre code {padding:0;background:none;white-space:pre;overflow-wrap:normal}
+.personal-ai-text pre:focus-visible {outline:2px solid var(--teal);outline-offset:-2px}
 .personal-ai-question {
   padding:9px 11px;
   background:var(--teal-soft);
@@ -156,13 +165,24 @@
 .personal-ai-compose {
   grid-area:compose;
   min-width:0;
-  max-height:min(44dvh,267px);
+  max-height:min(50dvh,378px);
+  grid-template-rows:minmax(0,1fr) auto auto;
   gap:6px;
   padding:9px 4px 3px;
-  overflow:auto;
-  overscroll-behavior:contain;
+  overflow:hidden;
   border-top:1px solid var(--line);
 }
+/* 높이가 모자라면 선택 항목만 스크롤하고, 요청칸과 보내기는 항상 보인다. */
+.personal-ai-setup {
+  display:grid;
+  gap:6px;
+  align-content:start;
+  min-width:0;
+  min-height:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.personal-ai-dock:has(>.personal-ai-settings:not([hidden]))>.personal-ai-compose {max-height:min(44dvh,267px)}
 .personal-ai-options {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
@@ -214,6 +234,7 @@
   .personal-ai-dock {
     position:relative;
     inset:auto;
+    z-index:auto;
     width:100%;
     height:min(780px,calc(100dvh - 115px));
     border-radius:12px;
@@ -228,7 +249,8 @@
 }
 @media(prefers-reduced-motion:no-preference) {
   .personal-ai-dock[open] {
-    animation:personal-ai-enter 230ms var(--arrive) both;
+    /* 끝난 뒤 값을 붙잡으면(both) 닫힘 전환이 보이지 않는다. */
+    animation:personal-ai-enter 230ms var(--arrive) backwards;
   }
   .personal-ai-dock::backdrop {
     animation:personal-ai-veil 180ms ease both;
@@ -247,6 +269,24 @@
   @keyframes personal-ai-sheet-enter {
     from {opacity:.86;transform:translateY(10px)}
     to {opacity:1;transform:none}
+  }
+}
+@supports (transition-behavior:allow-discrete) {
+  @media(prefers-reduced-motion:no-preference) {
+    /* 들어올 때는 위 230ms 그대로, 나갈 때는 짧게. personal-ai.js의 closeMs(180)가 자리를 그동안 유지한다. */
+    .personal-ai-dock {
+      opacity:0;
+      transform:translateX(12px);
+      pointer-events:none;
+      transition:opacity 160ms var(--arrive),transform 180ms var(--arrive),display 180ms allow-discrete,overlay 180ms allow-discrete;
+    }
+    .personal-ai-dock[open] {opacity:1;transform:none;pointer-events:auto}
+    .personal-ai-dock::backdrop {opacity:0;animation:none;pointer-events:none;transition:opacity 160ms ease,display 180ms allow-discrete,overlay 180ms allow-discrete}
+    .personal-ai-dock[open]::backdrop {opacity:1;pointer-events:auto}
+    @starting-style {.personal-ai-dock[open]::backdrop {opacity:0}}
+  }
+  @media(max-width:1199px) and (prefers-reduced-motion:no-preference) {
+    .personal-ai-dock {transform:translateY(12px)}
   }
 }
 

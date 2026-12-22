@@ -23,7 +23,7 @@
   function today(){return now.format(new Date());}
   function connectionURL(){return location.origin+'/api/one/mcp';}
   function status(message){const el=root.querySelector('[data-workbench-status]');if(el)el.textContent=message;}
-  function action(label,key,id=''){return '<button type="button" class="btn" data-action="'+key+'" data-id="'+esc(id)+'">'+label+'</button>';}
+  function action(label,key,id='',tone=''){return '<button type="button" class="btn'+(tone?' '+tone:'')+'" data-action="'+key+'" data-id="'+esc(id)+'">'+label+'</button>';}
   const selectProject=(selected=projectId)=>'<option value="">선택 안 함</option>'+data.projects.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===selected?' selected':'')+'>'+esc(p.name)+'</option>').join('');
   // 프로젝트 기억의 최근 갱신·프리셋·자료 출처. 모두 사용자가 직접 쓰고 고치는 글이며 화면에는 이스케이프해서만 넣는다.
   const memoryDay=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -75,7 +75,7 @@
     const next=project?'<section class="workbench-narrow"><div class="workbench-heading"><h2>이 프로젝트 이어서 하기</h2>'+
       '<div class="workbench-actions">'+action('콘텐츠 묶음 만들기','open-pack',project.id)+action('프로젝트 AI 대화','project-chat',project.id)+action('프로젝트 승인함'+(waiting?' ('+waiting+')':''),'project-queue',project.id)+action('주간 리뷰 열기','project-weekly',project.id)+action('프로젝트 기록','project-records',project.id)+action('할 일 추가','project-task',project.id)+'</div>'+'</div>'+
       (related.length?'<ul class="workbench-list">'+related.slice(0,6).map(row=>'<li>'+action(esc(row.title),'go-review',row.id)+
-      '<small>'+decisionLabel(row)+'</small></li>').join('')+'</ul>'+packProgress(related):'<p class="workbench-muted">이 프로젝트에 연결된 제안이 없습니다.</p>')+
+      '<small>'+decisionLabel(row)+'</small></li>').join('')+'</ul>'+(related.length>6?'<p class="workbench-muted">'+(related.length-6)+'건 더 있음 · ‘프로젝트 승인함’에서 볼 수 있습니다.</p>':'')+packProgress(related):'<p class="workbench-muted">이 프로젝트에 연결된 제안이 없습니다.</p>')+
       contentForm(project.id)+'</section>':'';
 
     return firstRun+next+'<div class="workbench-body'+(starter?' workbench-body-single':'')+'">'+
@@ -159,7 +159,7 @@
         (stale?'<p>초안 제안 이후 프로젝트 기억이 바뀌었습니다. 최신 기준과 대조해 주세요.</p>':'')+
         (decision.moves?'<ul class="workbench-list">'+decision.moves.map(move=>'<li><time>'+esc(move.day+' '+move.time)+'</time><strong>'+esc(move.title)+'</strong></li>').join('')+'</ul>':'')+
         (cardList?'<ol class="workbench-list">'+cardList+'</ol>':'')+
-        '<div class="workbench-actions">'+(decision.status==='pending'?action(decision.category==='schedule'?'승인하고 일정에 반영':cardList?'승인하고 이미지 만들기':'초안 승인','approve',decision.id)+action('반려','decline',decision.id):'')+
+        '<div class="workbench-actions">'+(decision.status==='pending'?action(decision.category==='schedule'?'승인하고 일정에 반영':cardList?'승인하고 이미지 만들기':'초안 승인','approve',decision.id,'primary')+action('반려','decline',decision.id,'cw-danger'):'')+
         (decision.status==='applied'&&!cardList?action('되돌리기','undo',decision.id)+(!['schedule','cards'].includes(decision.category)?action('초안 복사','copy-draft',decision.id)+(link?action(link,'open-draft',decision.id):'')+(decision.category==='drive'?'<a href="#files">비공개 저장소</a>':''):''):'')+
         (decision.status==='applied'&&cardList&&link?action(link,'open-draft',decision.id):'')+
         (nextWaiting?action('다음 검토할 초안','go-review',nextWaiting.id):'')+(project?action('프로젝트로 돌아가기','back-project',project.id):'')+'</div></section>';
@@ -385,22 +385,43 @@
     return rows.map((row,index)=>{
       if((row?.kind!=='task'&&row?.kind!=='schedule')||typeof row.title!=='string'||!row.title.trim()||row.title.length>160||
         (row.detail!=null&&(typeof row.detail!=='string'||row.detail.length>1000))||
-        (row.dueOn!=null&&row.dueOn!==''&&(typeof row.dueOn!=='string'||!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(row.dueOn)||
-          !Number.isFinite(Date.parse(row.dueOn+'T00:00:00Z'))||new Date(row.dueOn+'T00:00:00Z').toISOString().slice(0,10)!==row.dueOn))||
         (row.dueTime!=null&&row.dueTime!==''&&(typeof row.dueTime!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.dueTime)))){
-        throw Error((index+1)+'번째 항목의 제목·유형·날짜·시간을 확인해 주세요.');
+        throw Error((index+1)+'번째 항목의 제목·유형·시간을 확인해 주세요.');
+      }
+      // 존재하지 않는 날짜(예: 2월 30일)는 답변 전체를 막지 않고 그 항목만 날짜 보류로 남긴다.
+      // 날짜를 비운 채 할 일로 등록되지 않도록 보류 표시는 사용자가 유효한 날짜를 넣을 때까지 등록을 막는다.
+      const date=row.dueOn??'';
+      if(date!==''&&(typeof date!=='string'||!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)||
+        !Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)){
+        return {...row,dueOn:'',held:'원문 날짜 '+String(date).slice(0,20)+'는 없는 날짜입니다'};
       }
       return row;
     });
   }
 
-  function planItemWhen(item){
+  function planItemWhen(item,held){
+    if(held)return '날짜 보류';
     const date=[item.dueOn,item.dueTime].filter(Boolean).join(' ');
     return date||(item.kind==='schedule'?'날짜 필요':'마감일 없음');
   }
   function togglePlanEditor(button,open){
     button.nextElementSibling.hidden=!open;
     button.setAttribute('aria-expanded',String(open));
+  }
+  // 상태 문구와 시각 상태(info·pending·error)를 함께 바꾼다. 문구 자체가 정보이며 색은 보조 신호다.
+  function planStatus(note,text,state){
+    if(!note)return;
+    note.textContent=text;
+    if(text&&state)note.dataset.state=state;else delete note.dataset.state;
+  }
+  // 미리보기 항목 진입(T2): 사용자가 정리를 누른 때만 한 번 재생한다. 이후 화면 갱신·패널 이동에서는 다시 재생하지 않고,
+  // 모션 감소 설정이나 WAAPI 미지원이면 즉시 최종 상태다. 포커스와 입력은 애니메이션을 기다리지 않는다.
+  function revealPlanItems(list){
+    if(!('animate' in Element.prototype)||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    [...list.querySelectorAll('h3,[data-weekly-plan-item]')].slice(0,8).forEach((node,index)=>{
+      node.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],
+        {duration:240,delay:index*28,easing:'cubic-bezier(.22,1,.36,1)',fill:'backwards'});
+    });
   }
   function planItemFields(row){
     return Object.fromEntries(['kind','title','detail','dueOn','dueTime'].map(name=>[name,row.querySelector('[name='+name+']').value]));
@@ -415,11 +436,16 @@
     try{
       const rows=parseWeeklyPlan(form.elements.answer.value);
       const min=dates.nextStart<today()?today():dates.nextStart;
+      // 가져올 수 있는 기간 밖 날짜도 보류로 표시한다. 입력의 min/max가 등록을 막고, 이유는 미리보기에서 바로 보인다.
+      rows.forEach(row=>{
+        if(!row.held&&row.dueOn&&(row.dueOn<min||row.dueOn>dates.nextEnd))row.held=row.dueOn+'는 가져올 수 있는 기간('+min+' – '+dates.nextEnd+') 밖입니다';
+      });
       const card=(row,index)=>{
         const editor='weekly-plan-'+row.kind+'-'+index;
-        return '<div class="workbench-plan-item" data-weekly-plan-item data-plan-kind="'+row.kind+'">'+
+        return '<div class="workbench-plan-item" data-weekly-plan-item data-plan-kind="'+row.kind+'"'+(row.held?' data-plan-held':'')+'>'+
         '<label class="workbench-check"><input type="checkbox" name="item"><span data-plan-title>'+esc(row.title)+'</span></label>'+
-        '<small data-plan-when>'+esc(planItemWhen(row))+'</small>'+
+        '<small data-plan-when>'+esc(planItemWhen(row,row.held))+'</small>'+
+        (row.held?'<p class="workbench-plan-held" data-plan-held-note>'+esc(row.held)+'. 날짜를 고친 뒤 선택하세요.</p>':'')+
         '<button type="button" class="workbench-quiet" aria-expanded="false" aria-controls="'+editor+'" data-action="plan-edit">항목 수정</button>'+
         '<div class="personal-form workbench-plan-fields" id="'+editor+'" hidden>'+
         '<label>제목<input name="title" maxlength="160" value="'+esc(row.title)+'"></label>'+
@@ -433,9 +459,11 @@
         return matches.length?'<section class="workbench-plan-items"><h3>'+label+' '+matches.length+'개</h3>'+matches.map(card).join('')+'</section>':'';
       }).join('');
       preview.hidden=false;
-      note.textContent=rows.length+'개 제안을 정리했습니다. 확인 후 등록할 항목을 선택하세요.';
+      const held=rows.filter(row=>row.held).length;
+      planStatus(note,rows.length+'개 제안을 정리했습니다. 아직 등록하지 않았습니다. '+(held?'날짜 확인이 필요한 '+held+'개는 보류했습니다. ':'')+'확인 후 등록할 항목을 선택하세요.','info');
       preview.querySelector('input[type=checkbox]').focus({preventScroll:true});
-    }catch(error){note.textContent=error.message;}
+      revealPlanItems(preview.querySelector('[data-weekly-plan-items]'));
+    }catch(error){planStatus(note,error.message,'error');}
   }
 
   function weeklyImport(dates){
@@ -522,7 +550,7 @@
       section.querySelector('h3').textContent=(rows[0].dataset.planKind==='schedule'?'일정':'할 일')+' '+rows.length+'개';
     });
     if(!list.querySelector('[data-weekly-plan-item]')){form.hidden=true;list.replaceChildren();}
-    panel.querySelector('[data-weekly-plan-status]').textContent='';
+    planStatus(panel.querySelector('[data-weekly-plan-status]'),'');
     panel.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
     fresh.replaceWith(panel);
   }
@@ -558,6 +586,8 @@
     const submitted=planPanel?[...planPanel.querySelectorAll('[data-form="import-plan"] [data-weekly-plan-item]')]
       .filter(row=>row.querySelector('[name=item]').checked):[];
     running=true;
+    const planNote=planPanel?.querySelector('[data-weekly-plan-status]');
+    planStatus(planNote,'선택한 '+submitted.length+'개 항목을 등록하는 중입니다.','pending');
     root.setAttribute('aria-busy','true');
     root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=true;});
     try{
@@ -574,7 +604,7 @@
     }catch(error){
       if(!signal.aborted){
         const notice=input.action==='import-plan'&&root.querySelector('[data-weekly-plan-status]');
-        if(notice)notice.textContent=error.message;
+        if(notice)planStatus(notice,error.message+' 선택과 수정 내용은 그대로 두었습니다. 같은 내용 그대로 다시 승인·등록하면 이 프로젝트에 이미 등록된 같은 항목은 건너뜁니다.','error');
         else status(error.message);
         root.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
       }
@@ -583,6 +613,92 @@
     }
   }
   const renderers={projects,schedule,approvals,activity,connect,preferences,weekly};
+
+  // 탭을 떠나는 순간의 입력(업무 원칙·선호·초안·주간 계획 붙여넣기 등). personal.js의 보관함이 소유자 ID와 함께 메모리에만 두고,
+  // 같은 계정으로 다시 확인된 뒤 떠날 때와 같은 화면(pane·프로젝트·주)을 그렸을 때만 되살린다. pending은 아직 못 되살린 입력이다.
+  let pending=null;
+  const draftPlace=()=>[pane,projectId,detailId,selectedTemplate,pane==='weekly'?weeklyProject+'/'+weeklyStart:''].join('|');
+  const draftVersion=form=>({project:data.projects.find(row=>row.id===projectId)?.version,
+    revise:data.decisions.find(row=>row.id===detailId)?.revision??1,profile:profileData?.version})[form];
+  function keepDrafts(){
+    const drafts=window.NuriPersonalDrafts;
+    if(!drafts||!owner)return;
+    drafts.drop('workbench');
+    if(pending)drafts.keep(owner,'workbench',pending);
+    if(!data)return;
+    const fields=drafts.capture(root);
+    const panel=pane==='weekly'?root.querySelector('[data-weekly-plan]'):null;
+    const typed=panel&&(panel.open||panel.querySelector('textarea').value);
+    if(!fields.values.length&&!fields.focus&&!fields.open.length&&!typed)return;
+    // 정리해 둔 계획 미리보기는 항목별 수정·선택까지 그대로 두려고 떼어 낸 영역 자체를 메모리에 둔다.
+    drafts.keep(owner,'workbench',{place:draftPlace(),template:selectedTemplate,fields,panel:typed?panel:null,sending:root.hasAttribute('aria-busy'),
+      versions:Object.fromEntries(['project','revise','profile'].map(form=>[form,Number(root.querySelector('[data-form="'+form+'"]')?.dataset.draftVersion)||draftVersion(form)]))});
+  }
+  function restoreDrafts(){
+    const drafts=window.NuriPersonalDrafts;
+    if(!pending||!drafts||owner!==window.NuriPersonalAccount)return;
+    const {place,fields,panel,versions,sending,failed}=pending;
+    if(place!==draftPlace())return;
+    if(pane==='weekly'&&(!weeklyData||weeklyData.error)||pane==='preferences'&&(!profileData||profileData.error))return;
+    pending=null;drafts.drop('workbench');
+    if(panel){
+      panel.querySelectorAll('button,input,select,textarea').forEach(control=>{control.disabled=false;});
+      if(sending)planStatus(panel.querySelector('[data-weekly-plan-status]'),'등록 결과를 확인하지 못했습니다. 같은 내용 그대로 다시 승인·등록하면 이미 등록된 같은 항목은 건너뜁니다.','error');
+      root.querySelector('[data-weekly-plan]')?.replaceWith(panel);
+    }
+    drafts.apply(root,fields);
+    let settled=false;
+    for(const [name,version] of Object.entries(versions)){
+      const typed=fields.values.filter(({key})=>key.startsWith('data-form='+name+'|'));
+      if(!typed.length)continue;
+      const form=root.querySelector('[data-form="'+name+'"]');
+      if(!form){
+        const detail=name==='revise'&&root.querySelector('.workbench-detail');
+        if(!detail)continue;
+        const box=document.createElement('details');
+        box.open=true;box.innerHTML='<summary>저장하지 못한 수정안</summary><p>'+esc(typed[0].value)+'</p>';
+        detail.append(box);settled=true;
+        status('쓰는 동안 이 제안이 이미 처리되었습니다. 쓰던 수정안은 아래에 두었습니다.');
+        continue;
+      }
+      if([...form.querySelectorAll('input,textarea')].every(field=>field.value.trim()===field.defaultValue.trim())){
+        // 저장이 이미 끝나 서버 내용과 같다. 새 버전에서 이어 쓴다.
+        settled=true;status('내용이 저장되어 있습니다.');
+      }else if(version!==undefined&&version!==draftVersion(name)){
+        // 다른 곳에서 바뀐 원본을 모르는 채 덮어쓰지 않도록, 쓰기 시작한 버전을 붙잡아 두고 최신 내용을 볼 방법을 준다.
+        settled=true;form.dataset.draftVersion=version;offerLatest(form);
+        status('쓰는 동안 다른 곳에서 내용이 바뀌었습니다. 쓰던 글은 그대로 두었습니다.');
+      }
+    }
+    if(!settled&&!panel&&(sending||failed))status(failed||'저장 결과를 확인하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.');
+    drafts.settle();
+  }
+  // 최신 내용을 불러와도 쓰던 글은 되돌릴 수 있다. 최신 내용을 본 뒤의 저장은 최신 버전으로 보낸다.
+  function offerLatest(form){
+    const drafts=window.NuriPersonalDrafts,box=document.createElement('div');
+    box.className='workbench-actions';box.dataset.draftLatest='';
+    const swap=(text,label,act)=>{
+      box.innerHTML='<span>'+esc(text)+'</span><button type="button" class="btn">'+esc(label)+'</button>';
+      box.querySelector('button').onclick=()=>{if(!running&&owner===window.NuriPersonalAccount){act();form.querySelector('textarea').focus({preventScroll:true});}};
+    };
+    swap('이대로는 저장되지 않습니다. 최신 내용을 먼저 확인해 주세요.','최신 내용 불러오기',()=>{
+      const mine=drafts.capture(form);
+      form.reset();delete form.dataset.draftVersion;status('');
+      swap('최신 내용입니다.','쓰던 글로 되돌리기',()=>{drafts.apply(form,mine);box.remove();status('쓰던 글로 되돌렸습니다. 저장하면 최신 내용을 대신합니다.');});
+    });
+    form.append(box);
+  }
+  // 저장이 옛 버전으로 거절되면 최신 원본을 읽어, 이미 저장된 내용인지 다른 곳에서 바뀐 것인지 가른다. 쓰던 글은 유지한다.
+  async function reconcile(name,failed){
+    const drafts=window.NuriPersonalDrafts,form=root.querySelector('[data-form="'+name+'"]');
+    if(!drafts||!form)return false;
+    const signal=controller.signal,version=Number(form.dataset.draftVersion)||draftVersion(name),fields=drafts.capture(root),place=draftPlace();
+    try{if(name==='profile')profileData=await profileRequest();else data=await api();}catch{return false;}
+    if(signal.aborted||place!==draftPlace())return false;
+    pending={place,template:selectedTemplate,fields,panel:null,sending:false,failed,versions:{[name]:version}};
+    render();
+    return true;
+  }
 
   function render(message=''){
     if(data&&pane==='weekly')setupWeekly();
@@ -600,6 +716,7 @@
       root.querySelector(':scope>[data-workbench-status]').replaceWith(head.content.querySelector('[data-workbench-status]'));
     }
     body.innerHTML=data?renderers[pane]():'<p class="workbench-muted">업무 작업대를 불러오는 중입니다.</p>';
+    if(data)restoreDrafts();
   }
   // pane 전환·재mount 때만 본문 컨테이너를 부드럽게 들인다. 데이터 재검증 렌더에서는 호출하지 않으며 비공개 데이터 스냅샷(view transition)을 쓰지 않는다.
   function arrivePane(){
@@ -613,7 +730,7 @@
     signal.throwIfAborted();
     const result=await response.json();
     signal.throwIfAborted();
-    if(!response.ok)throw Error(result.error||'작업을 처리하지 못했습니다.');
+    if(!response.ok)throw Object.assign(Error(result.error||'작업을 처리하지 못했습니다.'),{status:response.status});
     return result;
   }
   async function loadChannels(){
@@ -658,7 +775,7 @@
       ...(input?{'Content-Type':'application/json'}:{})},...(input?{method:'POST',body:JSON.stringify(input)}:{})});
     const result=await response.json();
     signal.throwIfAborted();
-    if(!response.ok)throw Error(result.error||'선호를 저장하지 못했습니다.');
+    if(!response.ok)throw Object.assign(Error(result.error||'선호를 저장하지 못했습니다.'),{status:response.status});
     return result;
   }
   function review(id){
@@ -685,6 +802,8 @@
     projectId=previous?.projectId??null;detailId=previous?.detailId??null;
     projectFilter=previous?.projectFilter??'';showHistory=previous?.showHistory??false;
     resume=null;
+    pending=window.NuriPersonalDrafts?.peek(owner,'workbench');
+    selectedTemplate=pending?.template??null;
     controller=new AbortController();
     const signal=controller.signal;
     render();
@@ -740,18 +859,25 @@
     homeRead?.abort();
     const read=new AbortController();
     homeRead=read;
+    // 휴대폰에서는 직전에 이어할 일이 있었을 때만 응답이 올 때까지 자리를 비워 둔다(personal.css). 없던 계정에서 비워 두면 오히려 밀린다.
+    // 있었는지 여부만 남기며, 로그아웃·계정 전환 때 personal.js가 지운다.
+    let had='';
+    try{had=localStorage.getItem('nuri-one-resume');}catch{}
+    if(home.hidden&&had)home.dataset.loading='';
     try{
       const response=await fetch('/api/personal/workbench?view=resume',{signal:read.signal,cache:'no-store',headers:{'X-Personal-Account':account}});
       if(!response.ok)return;
       const {pending,reviews,latest,firstRun}=await response.json();
       if(read.signal.aborted||window.NuriPersonalAccount!==account)return;
       home.hidden=!pending&&!reviews&&!firstRun;
+      try{if(home.hidden)localStorage.removeItem('nuri-one-resume');else localStorage.setItem('nuri-one-resume','1');}catch{}
       home.innerHTML='<div class="personal-section-head"><h2>이어서 할 일</h2></div>'+
         (latest.length?'<ul class="workbench-list">'+latest.map(row=>'<li><a class="personal-link" href="?review='+encodeURIComponent(row.id)+'#workbench">'+
            esc(row.title)+'</a>'+(row.project?'<small>'+esc(row.project)+'</small>':'')+'</li>').join('')+'</ul>':'')+
         (reviews?'<a class="personal-link" href="?workbench=activity#workbench">게시·발송 확인 '+reviews+'건</a>':'')+
         (firstRun?'<a class="personal-link" href="#workbench">첫 프로젝트 시작</a>':'');
     }catch{}
+    finally{if(homeRead===read)delete home.dataset.loading;}
   }
   async function mutate(input,message){
     if(running||!data||!controller)return;
@@ -760,7 +886,7 @@
     root.setAttribute('aria-busy','true');
     root.querySelectorAll('button').forEach(button=>{button.disabled=true;});
     try {
-      const result=input.action==='profile'?{profile:await profileRequest({instructions:input.instructions,version:profileData.version})}:await api(input);
+      const result=input.action==='profile'?{profile:await profileRequest({instructions:input.instructions,version:input.version??profileData.version})}:await api(input);
       if(result.profile)profileData=result.profile;
       if(input.action==='content-pack')packDrafts.map.delete(input.projectId);
       if(result.decisions&&!result.projects){
@@ -788,7 +914,8 @@
         window.dispatchEvent(new Event('personal-automation-changed'));
       }
     } catch(error) {
-      if(!signal.aborted){status(error.message);root.querySelectorAll('button').forEach(button=>{button.disabled=false;});}
+      const kept=!signal.aborted&&error.status===409&&['project','revise','profile'].includes(input.action)&&await reconcile(input.action,error.message);
+      if(!signal.aborted&&!kept){status(error.message);root.querySelectorAll('button').forEach(button=>{button.disabled=false;});}
     } finally {
       if(!signal.aborted){running=false;root.removeAttribute('aria-busy');}
     }
@@ -933,10 +1060,14 @@
     }
     const row=event.target.closest('[data-weekly-plan-item]');
     if(row){
+      const due=row.querySelector('[name=dueOn]');
+      if(event.target===due&&due.value&&due.validity.valid&&row.hasAttribute('data-plan-held')){
+        row.removeAttribute('data-plan-held');row.querySelector('[data-plan-held-note]')?.remove();
+      }
       const item=planItemFields(row);
       row.querySelector('[data-plan-title]').textContent=item.title.trim()||'제목 없음';
       const changed=item.kind!==row.dataset.planKind;
-      row.querySelector('[data-plan-when]').textContent=(changed?(item.kind==='schedule'?'일정으로 변경 · ':'할 일로 변경 · '):'')+planItemWhen(item);
+      row.querySelector('[data-plan-when]').textContent=(changed?(item.kind==='schedule'?'일정으로 변경 · ':'할 일로 변경 · '):'')+planItemWhen(item,row.hasAttribute('data-plan-held'));
     }
     if(!event.target.matches('[data-form="preview-plan"] textarea'))return;
     const panel=event.target.closest('[data-weekly-plan]');
@@ -944,7 +1075,7 @@
     if(preview.hidden)return;
     preview.hidden=true;
     preview.querySelector('[data-weekly-plan-items]').replaceChildren();
-    panel.querySelector('[data-weekly-plan-status]').textContent='수정한 답변을 다시 정리해 주세요.';
+    planStatus(panel.querySelector('[data-weekly-plan-status]'),'수정한 답변을 다시 정리해 주세요.','info');
   });
   root.addEventListener('submit',event=>{
     event.preventDefault();
@@ -955,12 +1086,12 @@
     if(action==='import-plan'){
       const fields=[...form.querySelectorAll('[data-weekly-plan-item]')].filter(row=>row.querySelector('[name=item]').checked);
       const note=form.parentElement.querySelector('[data-weekly-plan-status]');
-      if(!fields.length){note.textContent='등록할 항목을 선택해 주세요.';return;}
+      if(!fields.length){planStatus(note,'등록할 항목을 선택해 주세요.','error');return;}
       const items=fields.map(planItemFields);
       const invalid=items.findIndex((item,index)=>!item.title.trim()||(item.kind==='schedule'||item.dueTime)&&!item.dueOn||
-        !fields[index].querySelector('[name=dueOn]').validity.valid);
+        !fields[index].querySelector('[name=dueOn]').validity.valid||fields[index].hasAttribute('data-plan-held'));
       if(invalid>=0){
-        note.textContent='선택한 항목의 제목과 날짜를 확인해 주세요. 날짜는 해당 주의 오늘 이후로 입력할 수 있습니다.';
+        planStatus(note,'선택한 항목의 제목과 날짜를 확인해 주세요. 날짜는 해당 주의 오늘 이후로 입력할 수 있습니다.','error');
         togglePlanEditor(fields[invalid].querySelector('[data-action=plan-edit]'),true);
         fields[invalid].querySelector(items[invalid].title.trim()?'[name=dueOn]':'[name=title]').focus();
         return;
@@ -982,11 +1113,13 @@
       const problem=memoryPayload(payload);
       if(problem){status(problem);return;}
     }
+    const kept=form.dataset.draftVersion?Number(form.dataset.draftVersion):undefined;
     if(action==='project'&&projectId){
-      payload.id=projectId;payload.version=data.projects.find(row=>row.id===projectId)?.version;
+      payload.id=projectId;payload.version=kept??draftVersion('project');
     }
+    if(action==='profile')payload.version=kept??profileData.version;
     if(action==='plan')payload.projectOnly=form.elements.projectOnly.checked;
-    if(action==='revise'){payload.id=detailId;payload.revision=data.decisions.find(row=>row.id===detailId)?.revision??1;}
+    if(action==='revise'){payload.id=detailId;payload.revision=kept??draftVersion('revise');}
     if(action==='content-pack'&&payload.card){
       try{payload.card=JSON.parse(payload.card);if(!payload.card||typeof payload.card!=='object'||Array.isArray(payload.card))throw Error();}catch{status('카드뉴스 JSON 형식을 확인해 주세요.');return;}
     }
@@ -1000,8 +1133,9 @@
     return true;
   }
   window.NuriWorkbench={mount,loadHome,focusPlanImport,suspend(){
+    keepDrafts();pending=null;
     homeRead?.abort();homeRead=null;
-    if(home){home.hidden=true;home.replaceChildren();}
+    if(home){home.hidden=true;delete home.dataset.loading;home.replaceChildren();}
     activityData=null;profileData=null;projectFilter='';
     if(owner)resume={owner,pane,channelFilter,projectId,detailId,projectFilter,showHistory,weeklyProject,weeklyStart};
     weeklyRead++;weeklyData=null;weeklyProject='';weeklyStart='';

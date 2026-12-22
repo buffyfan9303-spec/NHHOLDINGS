@@ -119,6 +119,13 @@ test('private AI config and official model requests stay actor-scoped and saniti
         stalledRequest?.();
         return await new Promise<Response>((_resolve,reject)=>observedAbort?.addEventListener('abort',()=>reject(observedAbort?.reason),{once:true}));
       }
+      if (issue==='cut') {
+        const whole = provider==='openai' ? {type:'response.incomplete',response:{incomplete_details:{reason:'max_output_tokens'}}}
+          : provider==='anthropic' ? {type:'message_delta',delta:{stop_reason:'max_tokens'}} : {candidates:[{finishReason:'MAX_TOKENS'}]};
+        if (streaming) return sse([whole]);
+        return Response.json(provider==='openai' ? {status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}
+          : provider==='anthropic' ? {stop_reason:'max_tokens',content:[]} : whole);
+      }
       if (provider==='openai') {
         assert.equal(url.pathname,'/v1/responses');
         assert.equal(payload.store,false);
@@ -212,6 +219,13 @@ test('private AI config and official model requests stay actor-scoped and saniti
     const iterator = streamPersonalAI(users.owner.id,'openai',prompts);
     assert.deepEqual(await iterator.next(),{done:false,value:'OpenAI 한글'});
     await assert.rejects(iterator.next(),{status:502});
+
+    // 길이 한도에서 잘린 답은 스트리밍이든 아니든 이유를 그대로 알린다.
+    issue = 'cut';
+    for (const provider of Object.keys(model) as PersonalAIProvider[]) {
+      await assert.rejects(text(users.owner.id,provider),{status:502,reason:'truncated'},provider);
+      await assert.rejects(generatePersonalAI(users.owner.id,provider,prompts),{message:/길이 한도/,reason:'truncated'},provider);
+    }
 
     issue = 'wait';
     const control = new AbortController();

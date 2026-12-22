@@ -1,6 +1,6 @@
 import {NextRequest,NextResponse} from 'next/server';
 import {authRequest,authCookies,clearAuth,identity,isOwner,confirmedIdentity,accessStatus,requestOneAccess,destination} from '@/lib/auth';
-import {body,requireOrigin,failure,MarketError,textValue,marketOrigin,limit,hash} from '@/lib/security';
+import {body,requireOrigin,failure,MarketError,textValue,marketOrigin,sharedLimit,clientSource,hash} from '@/lib/security';
 export const dynamic='force-dynamic';
 export async function GET(req:NextRequest){try{const user=await identity(req),access=await accessStatus(user),portal=req.nextUrl.searchParams.get('portal')==='one'?'one':'market';return NextResponse.json({authenticated:!!user,email:user?.email,owner:isOwner(user),readOnly:access==='approved',access,destination:user?destination(portal,access):portal==='one'?'/login':'/nurimarket/login'},{headers:{'Cache-Control':'private, no-store'}});}catch(e){return failure(e);}}
 export async function POST(req:NextRequest){try{
@@ -10,7 +10,7 @@ export async function POST(req:NextRequest){try{
  const portal=input.portal??'market';if(portal!=='one'&&portal!=='market')throw new MarketError('로그인 경로를 확인해주세요.');
  const invalidLogin='아이디·이메일·비밀번호 또는 이메일 인증을 확인해주세요.';let alias:{userId:string;email:string}|undefined;
  if(input.action==='login'){
-  const source=req.headers.get('x-real-ip')??req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()??'unknown';limit('auth-login:'+hash(source),30);
+  await sharedLimit('auth-login:'+clientSource(req),30);
   if(portal==='one'&&!email.includes('@')){
    if(!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(email))throw new MarketError(invalidLogin);
    const {pool}=await import('@/server/postgres.cjs');const row=(await pool().query<{data:{userId?:string;email?:string}}>("SELECT data FROM nh_documents WHERE workspace='live' AND kind='login-id' AND id=$1",[email])).rows[0];
@@ -19,6 +19,8 @@ export async function POST(req:NextRequest){try{
   }
  }
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MarketError(input.action==='login'?invalidLogin:'이메일을 확인해주세요.');
+ // Tight per account and caller; much looser per account alone, so rotating IPs is bounded without letting one caller lock the owner out.
+ if(input.action==='login'){await sharedLimit('auth-login-pair:'+hash(email)+':'+clientSource(req),10);await sharedLimit('auth-login-account:'+hash(email),100);}
  const signup=input.action==='signup',result=await authRequest(signup?'signup?redirect_to='+encodeURIComponent(marketOrigin()+(portal==='one'?'/login':'/nurimarket/login')):'token?grant_type=password',{email,password}),data=await result.json();
  if(!result.ok)throw new MarketError(signup?'회원가입 요청을 처리하지 못했습니다. 이메일 인증과 잠시 후 재시도를 확인해주세요.':invalidLogin,result.status===429?429:400);
  if(!data.access_token)return NextResponse.json({confirmation:true,message:'이메일의 인증 링크를 확인한 뒤 로그인해주세요.'});
