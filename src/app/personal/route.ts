@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
       ...headers,
       'Content-Type': 'text/html; charset=utf-8',
       'X-Robots-Tag': 'noindex, nofollow',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://upload.drive.google.com; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://upload.drive.google.com; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'",
     }});
   } catch {
     return new NextResponse('로그인 상태를 확인한 뒤 다시 시도해 주세요.', {status: 503, headers});
