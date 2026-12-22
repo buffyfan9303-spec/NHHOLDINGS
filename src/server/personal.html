@@ -68,7 +68,7 @@
    </nav>
    <nav class="personal-context" data-personal-context="social" aria-label="SNS·메일" hidden>
     <a href="#social" data-personal-link="social">내 SNS</a>
-    <a href="#mail" data-personal-link="mail">메일 예약</a>
+    <a href="#mail" data-personal-link="mail">메일</a>
    </nav>
    <nav class="personal-context" data-personal-context="files" aria-label="파일·메모" hidden>
     <a href="#files" data-personal-link="files">비공개 저장소</a>
@@ -280,7 +280,14 @@
      </section>
     </section>
    </section>
-   <section data-personal-view="mail" hidden aria-label="메일 예약"><div id="personal-mail-root"></div><div id="personal-inbox-root"></div></section>
+   <section data-personal-view="mail" id="personal-mail" data-mail-tab="in" class="personal-mail" hidden aria-label="메일">
+    <nav class="personal-planning-actions personal-mail-tabs" aria-label="메일 보기">
+     <a class="btn" href="#mail" data-mail-link="in" aria-current="page">받은 메일</a>
+     <a class="btn" href="#mail?tab=send" data-mail-link="send">보낼 메일</a>
+     <a class="btn" href="#mail?tab=rules" data-mail-link="rules">자동 등록<span data-mail-reviews hidden></span></a>
+     <a class="btn" href="#mail?tab=accounts" data-mail-link="accounts">계정</a>
+    </nav>
+    <div id="personal-mail-root"></div><div id="personal-inbox-root"></div></section>
    <section data-personal-view="files" hidden aria-label="비공개 저장소"><div id="personal-files-root"></div></section>
    <section data-personal-view="create" hidden aria-labelledby="personal-create-title" id="personal-create-root" class="personal-create"></section>
    <section data-personal-view="revenue" hidden aria-label="수익 대시보드">
@@ -323,7 +330,7 @@
      </details>
      <details><summary>SNS 게시와 메일 발송 예약하기</summary>
       <ol><li>연결한 SNS 계정 또는 Gmail을 확인하고 초안을 작성하세요.</li><li>‘원고 승인 및 예약’에서 원고, 게시 계정이나 수신자, 한국 시간 기준 예약 시각을 확인해 승인하세요.</li><li>예약 현황은 ‘일정’에서, 게시·발송 결과와 확인이 필요한 건은 작업대의 ‘실행 내역’에서 확인하세요.</li></ol>
-      <div class="personal-site-guide-links"><a href="#social">내 SNS</a><a href="#mail">메일 예약</a><a href="/personal?workbench=activity#workbench">실행 내역</a></div>
+      <div class="personal-site-guide-links"><a href="#social">내 SNS</a><a href="#mail">메일</a><a href="/personal?workbench=activity#workbench">실행 내역</a></div>
      </details>
      <details><summary>Google Drive에 자료 보관하기</summary>
       <ol><li>‘비공개 저장소’에서 Drive 연결 상태를 확인하고 파일을 올리세요.</li><li>프로젝트 이름이 들어간 파일명으로 정리하세요. 이름 앞부분으로 검색하고 최근 업로드순 또는 이름순으로 정렬할 수 있습니다.</li></ol>
@@ -344,8 +351,8 @@
       <div class="personal-site-guide-links"><a href="#social">내 SNS</a></div>
      </details>
      <details><summary>Gmail과 Google Drive</summary>
-      <ol><li>메일은 ‘메일 예약 → Google로 연결’, 파일은 ‘비공개 저장소 → Google Drive 연결’에서 시작하세요.</li><li>각 화면에서 사용할 Google 계정과 권한을 확인하세요. Gmail은 발송 권한을, Drive는 누리원이 만든 파일과 이 앱에 접근을 허용한 파일에 대한 권한을 요청합니다.</li><li>누리원으로 돌아온 뒤 각 화면에서 연결 상태를 확인합니다.</li></ol>
-      <div class="personal-site-guide-links"><a href="#mail">메일 예약</a><a href="#files">비공개 저장소</a></div>
+      <ol><li>메일은 ‘메일 → 계정 → Google로 연결’, 파일은 ‘비공개 저장소 → Google Drive 연결’에서 시작하세요.</li><li>각 화면에서 사용할 Google 계정과 권한을 확인하세요. Gmail은 발송 권한을, Drive는 누리원이 만든 파일과 이 앱에 접근을 허용한 파일에 대한 권한을 요청합니다.</li><li>누리원으로 돌아온 뒤 각 화면에서 연결 상태를 확인합니다.</li></ol>
+      <div class="personal-site-guide-links"><a href="#mail">메일</a><a href="#files">비공개 저장소</a></div>
      </details>
      <details><summary>Google Calendar·Apple 캘린더·Outlook</summary>
       <ol><li>‘일정 → 주간 일정’에서 날짜를 선택하세요. 개인 일정의 ‘Google Calendar에 추가’를 누르면 작성 화면이 열립니다. 연결할 Google 계정과 일정 내용을 확인하고 직접 저장하세요.</li><li>Apple 캘린더와 Outlook에서는 ‘주간 일정 다운로드’로 받은 .ics 파일을 가져올 수 있습니다.</li><li>iPhone은 ‘일정 → Google·iPhone 캘린더 연동 → 구독 정보 만들기’로 읽기 전용 구독을 만들 수 있습니다. 캘린더 앱 &gt; 캘린더 &gt; 캘린더 추가 &gt; 구독 캘린더 추가에서 HTTPS 주소를 붙여 넣고, 계정 이름 nuri와 생성된 별도 비밀번호를 입력하세요. 누리원 계정 비밀번호는 입력하지 않습니다.</li><li>구독은 오늘 기준 30일 전~365일 후, 최대 500건의 제목과 날짜만 보여 줍니다. 실제 iPhone 연결 결과는 아직 확인하지 못했으니, 안 되면 .ics 가져오기나 일정별 ‘Google Calendar에 추가’를 쓰세요.</li><li>이 경로는 읽기 전용입니다. 누리원에서 수정한 일정은 외부 캘린더에서 별도로 수정하세요.</li></ol>

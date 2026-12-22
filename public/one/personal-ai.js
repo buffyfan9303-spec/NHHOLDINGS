@@ -27,7 +27,7 @@
   const continueTargets={social:'SNS 편집에서 검토',mail:'메일 편집에서 검토',note:'메모 편집에서 검토'};
   const continueLimits={social:5000,mail:16000,note:4000};
   const socialProviders={instagram:'Instagram',threads:'Threads',youtube:'YouTube',x:'X'};
-  const destinations={task:['할 일 열기','#tasks'],schedule:['일정 열기','#schedule'],note:['메모 열기','#notes'],social:['SNS 초안 열기','#social'],mail:['메일 초안 열기','#mail']};
+  const destinations={task:['할 일 열기','#tasks'],schedule:['일정 열기','#schedule'],note:['메모 열기','#notes'],social:['SNS 초안 열기','#social'],mail:['메일 초안 열기','#mail?tab=send']};
   const formatTime=new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});
   const media=window.matchMedia('(min-width:1200px)');
   let active=null;

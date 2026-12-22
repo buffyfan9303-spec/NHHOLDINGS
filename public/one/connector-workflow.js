@@ -22,7 +22,7 @@
     {
       id: 'gmail', name: 'Gmail', kind: 'oauth',
       summary: '‘누리원’ 라벨을 붙인 메일의 연락처·기한·출처를 확인해 할 일과 일정 제안으로 저장하고, 답장은 승인 대기 초안으로만 만듭니다.',
-      scope: ['요청 권한: 메일 제목·보낸 사람·미리보기 읽기(읽기 전용)', '누리원은 이 연결로 메일을 보내거나 삭제하지 않습니다. 답장 초안은 ‘메일 예약’의 초안으로 들어가며 직접 승인해야 발송됩니다.'],
+      scope: ['요청 권한: 메일 제목·보낸 사람·미리보기 읽기(읽기 전용)', '누리원은 이 연결로 메일을 보내거나 삭제하지 않습니다. 답장 초안은 ‘보낼 메일’의 초안으로 들어가며 직접 승인해야 발송됩니다.'],
       api: 'Gmail API', credentials: ['클라이언트 ID', '클라이언트 보안 비밀번호'], steps: GOOGLE_APP,
     },
     {
@@ -662,8 +662,8 @@
         form.reset();
         done.hidden = false;
         done.replaceChildren('초안을 만들었습니다. 아직 발송되지 않았습니다. ',
-          h('a', {href: '#mail', class: 'personal-link', text: '메일 예약에서 확인하고 승인하기'}));
-        say(provider.id, '초안을 메일 예약에 넣었습니다. 승인 전에는 발송되지 않습니다.');
+          h('a', {href: '#mail?tab=send', class: 'personal-link', text: '보낼 메일에서 확인하고 승인하기'}));
+        say(provider.id, '초안을 ‘보낼 메일’에 넣었습니다. 승인 전에는 발송되지 않습니다.');
         window.dispatchEvent(new Event('personal-automation-changed'));
       });
     });

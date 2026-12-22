@@ -30,7 +30,7 @@ assert.equal(menuNames['getting-started'],'가이드');
 const sections=tags('data-personal-section');
 assert.deepEqual(sections.map(row=>row.text),['오늘','할 일·일정','프로젝트','만들기','SNS·메일','파일·메모','사이트·수익','연결·가이드']);
 for(const [view,name] of Object.entries({tasks:'할 일',schedule:'일정',search:'업무 검색',
-  notes:'메모',links:'바로가기',sites:'내 웹사이트',social:'내 SNS',mail:'메일 예약',revenue:'수익 대시보드',files:'비공개 저장소','stock-program':'자동 주식 프로그램'}))
+  notes:'메모',links:'바로가기',sites:'내 웹사이트',social:'내 SNS',mail:'메일',revenue:'수익 대시보드',files:'비공개 저장소','stock-program':'자동 주식 프로그램'}))
   assert.equal(menuNames[view],name,'personal menu preserved: '+view);
 
 // 2) Workbench links from the guide use only panes the workbench accepts, on the existing #workbench route.

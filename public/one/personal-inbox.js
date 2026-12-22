@@ -42,30 +42,34 @@
 
   function layout() {
     return `<section class="personal-inbox" aria-label="받은편지함과 캘린더 자동 등록">
+      <p class="auto-message inbox-message" data-inbox-message role="status">받은편지함을 불러오고 있습니다.</p>
       <div class="personal-sheet inbox-main">
         <header class="personal-section-head">
           <h2 id="inbox-title">받은편지함</h2>
           <div class="auto-actions">
-            <a class="btn primary" href="${endpoint}/oauth" data-inbox-add>Gmail 계정 추가</a>
             <button type="button" class="btn" data-inbox-action="refresh">다시 조회</button>
           </div>
         </header>
-        <p class="inbox-caption">여러 Gmail 계정의 받은 메일을 한곳에서 읽기만 합니다. 메일 예약 발송용 연결과는 따로 관리됩니다.</p>
+        <p class="inbox-caption">여러 Gmail 계정의 받은 메일을 한곳에서 읽기만 합니다.</p>
         <div class="inbox-filter" data-inbox-filter role="group" aria-label="계정 필터"></div>
-        <p class="auto-message" data-inbox-message role="status">받은편지함을 불러오고 있습니다.</p>
         <ul class="inbox-errors" data-inbox-errors></ul>
         <div data-inbox-list aria-labelledby="inbox-title" aria-live="polite"></div>
         <div class="inbox-more" data-inbox-more hidden><button type="button" class="btn" data-inbox-action="more">이전 메일 계속 보기</button></div>
       </div>
-      <aside class="personal-sheet inbox-side" aria-labelledby="inbox-accounts-title">
-        <h2 id="inbox-accounts-title">받은편지함 계정</h2>
+      <section class="personal-sheet inbox-side" aria-labelledby="inbox-accounts-title">
+        <header class="personal-section-head">
+          <h2 id="inbox-accounts-title">받는 계정</h2>
+          <a class="btn primary" href="${endpoint}/oauth" data-inbox-add>Gmail 계정 추가</a>
+        </header>
+        <p class="inbox-caption">받은 메일을 읽는 계정입니다. 보내는 계정과 따로 연결합니다.</p>
         <div data-inbox-accounts></div>
-        <section class="inbox-rule" aria-labelledby="inbox-rule-title">
-          <h3 id="inbox-rule-title">메일로 캘린더 자동 등록</h3>
+      </section>
+      <section class="personal-sheet inbox-review-sheet" data-inbox-reviews aria-label="확인이 필요한 메일" hidden></section>
+      <section class="personal-sheet inbox-rule" aria-labelledby="inbox-rule-title">
+          <h2 id="inbox-rule-title">메일로 캘린더 자동 등록</h2>
           <p class="inbox-caption">기본은 꺼짐입니다. 켜 두면 서버가 정해진 시간마다 조건에 맞는 메일에서 날짜·시각이 분명한 일정만 등록합니다. 날짜가 모호하거나 이미 지난 일정, 오래된 메일은 등록하지 않습니다.</p>
           <div data-inbox-rule></div>
-        </section>
-      </aside>
+      </section>
       <dialog class="auto-dialog" aria-labelledby="inbox-dialog-title">
         <form class="personal-form" data-inbox-confirm>
           <h2 id="inbox-dialog-title" tabindex="-1">연결 해제</h2>
@@ -98,11 +102,11 @@
   function paintList(v) {
     const pane=$(v,'[data-inbox-list]');
     const errors=$(v,'[data-inbox-errors]');
-    errors.innerHTML=v.errors.map(row=>`<li>${escape(accountName(accountOf(v,row.accountId)))}: ${escape(errorText[row.error]||'메일을 불러오지 못했습니다.')}</li>`).join('');
+    errors.innerHTML=v.errors.map(row=>`<li>${escape(accountName(accountOf(v,row.accountId)))}: ${escape(errorText[row.error]||'메일을 불러오지 못했습니다.')} <a class="personal-link" href="#mail?tab=accounts">계정 보기</a></li>`).join('');
     $(v,'[data-inbox-more]').hidden=!v.nextCursor;
     if(!v.loaded){pane.innerHTML='';return;}
     if(!v.accounts.length){
-      pane.innerHTML='<p class="personal-empty">연결한 받은편지함 계정이 없습니다. ‘Gmail 계정 추가’로 읽을 계정을 선택하세요.</p>';
+      pane.innerHTML='<p class="personal-empty">연결한 받은편지함 계정이 없습니다. <a class="personal-link" href="#mail?tab=accounts">계정</a>에서 읽을 Gmail 계정을 추가하세요.</p>';
       return;
     }
     if(!v.messages.length){
@@ -138,13 +142,19 @@
   }
 
   // 자동 등록하지 않고 남겨 둔 메일(날짜가 모호함·이미 지남·취소 안내 등). 제목·보낸 사람만 글자로 보여 주고 본문은 다루지 않는다.
-  function reviews(v) {
-    const rows=(Array.isArray(v.reviews)?v.reviews:[]).filter(row=>row&&row.accountId===v.ruleAccount).slice(0,5);
-    if(!rows.length)return '';
-    return '<div class="inbox-reviews"><h4>확인이 필요해 등록하지 않은 메일</h4><ul>'+rows.map(row=>{
+  // 탭에 건수를 보여 주므로 모든 받은편지함 계정의 것을 한 번에 보여 준다.
+  function paintReviews(v) {
+    const rows=v.loaded&&Array.isArray(v.reviews)?v.reviews.filter(row=>row&&accountOf(v,row.accountId)):[];
+    const pane=$(v,'[data-inbox-reviews]'),count=document.querySelector('[data-mail-reviews]');
+    pane.hidden=!rows.length;
+    pane.innerHTML=rows.length?reviews(v,rows):'';
+    if(count){count.hidden=!rows.length;count.textContent=rows.length?' 확인 '+rows.length:'';}
+  }
+  function reviews(v,rows) {
+    return '<div class="inbox-reviews"><h2>확인이 필요해 등록하지 않은 메일</h2><ul>'+rows.map(row=>{
       const reason=Object.hasOwn(reviewText,row.reason)?reviewText[row.reason]:'',link=safeLink(row.link),start=Date.parse(row.existing?.start);
       const existing=row.existing?.title?'기존 일정: '+row.existing.title+(Number.isFinite(start)?' · '+formatter.format(start):''):'';
-      return '<li><b>'+escape(row.subject||'(제목 없음)')+'</b><small>'+escape(row.from||'')+'</small>'+
+      return '<li><b>'+escape(row.subject||'(제목 없음)')+'</b><small>'+escape(row.from||'')+(v.accounts.length>1?' · '+escape(accountName(accountOf(v,row.accountId))):'')+'</small>'+
         (reason?'<small>'+escape(reason)+'</small>':'')+(existing?'<small>'+escape(existing)+'</small>':'')+
         (link?'<a class="personal-link" href="'+escape(link)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="'+escape((row.subject||'메일')+' 원본 메일 확인')+'">원본 메일</a>':'')+'</li>';
     }).join('')+'</ul></div>';
@@ -175,7 +185,7 @@
           `<button type="submit" class="btn" name="intent" value="off">꺼진 상태로 저장</button><button type="submit" class="btn primary" name="intent" value="on"${blocked?' disabled':''}>자동 등록 켜기</button>`}
       </div>
       <p class="auto-message" data-inbox-rule-message role="status"></p>
-    </form>${reviews(v)}`;
+    </form>`;
   }
 
   function setControls(v) {
@@ -200,7 +210,7 @@
     const typed=v.saved?null:drafts?.peek(v.owner,'inbox')??typedRule(v);
     if(v.saved)drafts?.drop('inbox');
     v.saved=false;
-    paintFilter(v);paintList(v);paintAccounts(v);paintRule(v);
+    paintFilter(v);paintList(v);paintAccounts(v);paintReviews(v);paintRule(v);
     const form=$(v,'[data-inbox-rule-form]');
     if(form&&typed){
       if(typed.account===v.ruleAccount)drafts.apply(form,typed.fields);
@@ -362,6 +372,7 @@
     if(!['connected','failed','cancelled','login'].includes(value))return '';
     url.searchParams.delete('mailInbox');url.searchParams.delete('reason');
     history.replaceState(history.state,'',url.href);
+    if(value!=='connected')window.NuriPersonalMail?.show('accounts');
     if(value==='connected')return '받은편지함 계정을 연결했습니다. 같은 계정을 다시 연결하면 기존 연결이 갱신됩니다.';
     if(value==='cancelled')return '받은편지함 연결을 취소했습니다.';
     return reason==='app'?'Google 연동 앱을 먼저 저장해야 계정을 추가할 수 있습니다. 서비스 연결 작업에서 Gmail 또는 Google 캘린더 앱을 설정해 주세요.':'받은편지함 연결을 완료하지 못했습니다. 다시 시도해 주세요.';

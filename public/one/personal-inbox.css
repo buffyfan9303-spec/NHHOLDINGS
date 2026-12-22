@@ -1,11 +1,10 @@
 .personal-inbox {
   display:grid;
-  grid-template-columns:minmax(0,1fr) minmax(210px,.5fr);
+  grid-template-columns:minmax(0,1fr);
   align-items:start;
   gap:18px;
-  margin-top:18px;
 }
-.inbox-main,.inbox-side,.inbox-rule-form>* {min-width:0}
+.inbox-main,.inbox-side,.inbox-rule,.inbox-review-sheet,.inbox-rule-form>* {min-width:0}
 .inbox-caption {margin:8px 0 0;color:var(--muted);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 .inbox-filter {display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
 .inbox-filter:empty {display:none}
@@ -36,8 +35,6 @@
 .inbox-accounts {margin-top:10px}
 .inbox-accounts b,.inbox-accounts small {display:block;overflow-wrap:anywhere}
 .inbox-status[data-ok="false"] {color:var(--danger)}
-.inbox-rule {margin-top:17px;padding-top:12px;border-top:1px solid var(--line)}
-.inbox-rule h3 {margin:0;font-size:15px}
 .inbox-rule-form {display:grid;gap:10px;margin-top:10px}
 .inbox-rule-form label {display:grid;gap:4px;font-size:13px;color:var(--muted)}
 .inbox-rule-form :is(input,select) {min-height:44px;min-width:0;width:100%}
@@ -57,15 +54,37 @@
   .inbox-list,.inbox-rule-form {animation:inbox-in .18s ease-out}
   @keyframes inbox-in {from {opacity:0;transform:translateY(3px)}}
 }
-@media (max-width:860px) {
-  .personal-inbox {grid-template-columns:minmax(0,1fr)}
-}
 @media (max-width:520px) {
   .inbox-row {align-items:stretch;flex-direction:column}
   .inbox-row .personal-row-actions {justify-content:flex-start}
 }
-.inbox-reviews {margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
-.inbox-reviews h4 {margin:0 0 8px;font-size:14px}
-.inbox-reviews ul {margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.inbox-reviews ul {margin:10px 0 0;padding:0;list-style:none;display:grid;gap:8px}
 .inbox-reviews li {display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
 .inbox-reviews small {color:var(--muted)}
+/* 메일 화면: 받은 메일 · 보낼 메일 · 자동 등록 · 계정 가운데 고른 보기만 보인다. 초안 창은 보낼 메일, 연결 창은 계정 보기에서만 열린다. */
+.personal-mail-tabs {margin-bottom:14px}
+.personal-mail-tabs .btn {white-space:nowrap}
+.personal-mail-tabs [aria-current="page"] {border-color:var(--teal);background:var(--teal-soft);color:var(--teal);font-weight:680}
+.personal-mail-tabs [data-mail-reviews] {margin-inline-start:6px;color:var(--danger);font-variant-numeric:tabular-nums}
+.personal-mail .personal-automation {grid-template-columns:minmax(0,1fr)}
+.personal-mail .auto-message:is([data-auto-message],[data-inbox-message]) {margin:0}
+.personal-mail:not([data-mail-tab="in"]) .inbox-main,
+.personal-mail:not([data-mail-tab="send"]) .auto-work,
+.personal-mail:not([data-mail-tab="rules"]) :is(.inbox-rule,.inbox-review-sheet),
+.personal-mail:not([data-mail-tab="accounts"]) :is(.auto-connections,.inbox-side),
+.personal-mail:is([data-mail-tab="in"],[data-mail-tab="rules"]) #personal-mail-root,
+.personal-mail[data-mail-tab="send"] #personal-inbox-root {display:none}
+@media (min-width:861px) {
+  .personal-mail[data-mail-tab="rules"] .personal-inbox:has(.inbox-review-sheet:not([hidden])) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .personal-mail[data-mail-tab="rules"] .inbox-message {grid-column:1 / -1}
+  .personal-mail[data-mail-tab="accounts"] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:0 18px}
+  .personal-mail[data-mail-tab="accounts"] .personal-mail-tabs {grid-column:1 / -1}
+}
+@media (max-width:860px) {
+  .personal-mail[data-mail-tab="accounts"] #personal-inbox-root {margin-top:14px}
+}
+@media (max-width:680px) {
+  .personal-mail[data-mail-tab="accounts"] #personal-inbox-root {margin-top:9px}
+  .personal-mail-tabs {gap:4px 6px;margin-bottom:9px}
+  .personal-inbox {gap:9px}
+}

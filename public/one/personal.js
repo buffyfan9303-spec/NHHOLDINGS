@@ -137,10 +137,25 @@
   })();
   window.NuriPersonalDrafts = drafts;
   for(const type of ['wheel','touchstart','pointerdown','keydown'])window.addEventListener(type,drafts.release,{passive:true,capture:true});
-  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', create:'원클릭 만들기', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일 예약', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
+  const names = {home:'오늘의 업무', tasks:'할 일', schedule:'일정', workbench:'업무 작업대', notes:'메모', links:'바로가기', search:'업무 검색', sites:'내 웹사이트', create:'원클릭 만들기', 'website-guide':'구매·연결 가이드', social:'내 SNS', mail:'메일', files:'비공개 저장소', revenue:'수익 대시보드', 'getting-started':'가이드', 'guide-connections':'가이드', 'guide-help':'가이드', 'stock-program':'자동 주식 프로그램', 'connector-workflow':'서비스 연결 작업'};
   const guideViews = new Set(['getting-started','guide-connections','guide-help']);
   const guideTabs = [...document.querySelectorAll('[data-guide-link]')];
   const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
+  // 메일 화면의 보기 네 가지. #mail은 받은 메일이고 나머지는 #mail?tab=…로 바로 열 수 있다. 모르는 값은 받은 메일로 연다.
+  const mailScreen = el('personal-mail'), mailLinks = [...document.querySelectorAll('[data-mail-link]')];
+  function paintMailTab() {
+    const asked = new URLSearchParams(location.hash.split('?')[1]).get('tab');
+    const tab = ['send','rules','accounts'].includes(asked)?asked:'in';
+    mailScreen.dataset.mailTab = tab;
+    for(const link of mailLinks)link.setAttribute('aria-current',link.dataset.mailLink===tab?'page':'false');
+  }
+  window.NuriPersonalMail = {show(tab) {
+    const url = new URL(location.href);
+    if(url.hash.split('?')[0]!=='#mail')return;
+    url.hash = '#mail'+(tab==='in'?'':'?tab='+tab);
+    history.replaceState(history.state,'',url.href);
+    paintMailTab();
+  }};
   const kinds = {tasks:'task', schedule:'schedule', notes:'note', links:'link'};
   const dayFormatter = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'});
   const dateFormatter = new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',weekday:'long'});
@@ -652,6 +667,7 @@
     const changed = target!==view;
     view = target;
     if(view!=='schedule')feedClear();
+    if(view==='mail')paintMailTab();
     // 홈을 떠나면 진행 중인 '최근 만든 결과' 조회를 끊는다(늦은 응답이 숨은 홈 카드를 고치지 않도록).
     if(view!=='home'){homeCreateRead?.abort();homeCreateRead=null;}
     el('personal-title').textContent = names[view];

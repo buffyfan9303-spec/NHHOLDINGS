@@ -35,7 +35,7 @@ const screens=[
   {name:'공유 메모',hash:'#website-guide',field:'#personal-site-note-input',async prepare(page){await page.locator('#personal-site-share-open').click();}},
   {name:'할 일 편집창',hash:'#tasks',field:'#personal-item-title',async prepare(page){await page.locator('#personal-add').click();}},
   {name:'만들기 요청',hash:'#create',field:'[data-create-form] [name=brief]',async prepare(){},caret:false},
-  {name:'메일 자동 등록 조건',hash:'#mail',field:'[data-inbox-rule-form] [name=sender]',caret:false,
+  {name:'메일 자동 등록 조건',hash:'#mail?tab=rules',field:'[data-inbox-rule-form] [name=sender]',caret:false,
     on:{'GET /api/personal/mail-inbox':(input,json)=>json({accounts:[{id:'1a8af025-86e5-4ef0-8fc5-000000000040',address:'a@b.example.invalid',label:'',status:'active'}],messages:[],rules:[],nextCursor:null,errors:[],calendarConnected:true,calendars:[{id:'primary',label:'기본'}],timezones:['Asia/Seoul'],configured:true})},
     async prepare(page){await page.locator('[data-inbox-rule-form]').waitFor({state:'attached'});await page.evaluate(()=>{for(const node of document.querySelectorAll('#personal-inbox-root details'))node.open=true;});}},
   {name:'빠른 기록',hash:'#home',field:'#personal-quick-title-input',async prepare(){}},

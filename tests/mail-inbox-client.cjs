@@ -94,9 +94,13 @@ async function scenario(page,label){
   const root=page.locator('#personal-inbox-root');
   await root.locator('.inbox-row').first().waitFor();
   assert.equal(await root.getByRole('heading',{name:'받은편지함',exact:true}).count(),1);
+  const tab=async name=>{const link=page.locator('[data-mail-link='+name+']');await touch(link,name+' 보기');await link.click();await page.locator('#personal-mail[data-mail-tab='+name+']').waitFor();assert.equal(await link.getAttribute('aria-current'),'page');};
+  await tab('accounts');
   const add=root.getByRole('link',{name:'Gmail 계정 추가'});
   assert.equal(await add.getAttribute('href'),'/api/personal/mail-inbox/oauth');
   await touch(add,'계정 추가');
+  await fits('계정');
+  await tab('in');
   // 오류는 계정 이름과 함께 보이고 목록은 그대로 나온다.
   assert.match(await root.locator('.inbox-errors').innerText(),/personal@example\.invalid: 다시 연결이 필요합니다/);
   assert.equal(await root.locator('.inbox-row').count(),3);
@@ -126,6 +130,7 @@ async function scenario(page,label){
   assert.equal(calls.posts.length,0,'읽기 흐름은 쓰기를 하지 않는다');
 
   // 캘린더 규칙: 기본 꺼짐, 조건 없이 켜기는 막는다.
+  await tab('rules');
   const form=root.locator('[data-inbox-rule-form]');
   assert.match(await form.locator('.inbox-rule-state').innerText(),/꺼짐/);
   assert.match(await root.locator('.inbox-rule').innerText(),/모호하거나 이미 지난 일정, 오래된 메일은 등록하지 않습니다/);
@@ -160,6 +165,7 @@ async function scenario(page,label){
   assert.equal(calls.posts.at(-1).enabled,false);
 
   // 연결 해제: 확인 대화상자 → 닫기는 아무것도 안 함 → 해제 후 순차 갱신
+  await tab('accounts');
   const before=calls.posts.length;
   await root.locator('.inbox-accounts li',{hasText:'personal@example.invalid'}).getByRole('button',{name:'연결 해제'}).click();
   const dialog=root.locator('dialog');
@@ -171,6 +177,7 @@ async function scenario(page,label){
   await root.getByText('연결을 해제했습니다.').waitFor();
   assert.deepEqual(calls.posts.at(-1),{action:'disconnect',accountId:'gbbbbbbbbbbbbbbbbbbbbbbbb'});
   assert.equal(await root.locator('.inbox-accounts li').count(),1);
+  await tab('in');
   assert.equal(await root.locator('[data-inbox-filter] button').count(),0,'계정 1개면 필터 숨김');
   await fits('해제 후');
   await shot('3-after-disconnect');

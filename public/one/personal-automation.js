@@ -2,7 +2,7 @@
 
 (() => {
   const rootIds={social:'personal-social-root',mail:'personal-mail-root'};
-  const titles={social:'게시 목록',mail:'메일 목록'};
+  const titles={social:'게시 목록',mail:'보낼 메일'};
   const statusText={draft:'초안',scheduled:'예약됨',publishing:'게시 중',published:'게시 완료',sending:'발송 중',sent:'발송 완료',review:'확인 필요',cancelled:'예약 취소'};
   const providerNames={instagram:'Instagram',threads:'Threads',youtube:'YouTube',x:'X',mail:'Gmail'};
   const oauthPaths={
@@ -21,6 +21,8 @@
   };
   const formatter=new Intl.DateTimeFormat('ko-KR',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Seoul'});
   const views=new Map();
+  const here=kind=>location.hash.split('?')[0]==='#'+kind;
+  const showMail=tab=>window.NuriPersonalMail?.show(tab);
   const cardIdPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   const imageProviders=['instagram','threads'];
   let socialCard=null, approvedDraft=null, providerJump=null, activityJump=null;
@@ -66,7 +68,10 @@
   function layout(view) {
     const {kind}=view;
     const prefix='personal-auto-'+kind;
+    // 메일은 보기를 바꿔도 처리 결과가 보이도록 안내 줄을 판 밖에 둔다.
+    const message='<p class="auto-message" data-auto-message role="status">목록을 불러오고 있습니다.</p>';
     return `<section class="personal-automation" aria-label="${kind==='social'?'SNS 게시 작업':'Gmail 작업'}">
+      ${kind==='mail'?message:''}
       <div class="personal-sheet auto-work">
         <header class="personal-section-head">
           <h2 id="${prefix}-list-title">${titles[kind]}</h2>
@@ -78,12 +83,12 @@
           <p>${kind==='social'?'연결할 채널을 선택하세요. 연결 뒤에도 게시하려면 원고와 예약을 승인해야 합니다.':'Gmail을 연결하면 작성한 초안을 발송 예약할 수 있습니다.'}</p>
           ${actionButton('계정 연결로 이동','setup-jump','',kind==='social')}
         </div>
-        <p class="auto-message" data-auto-message role="status">목록을 불러오고 있습니다.</p>
+        ${kind==='mail'?'':message}
         ${kind==='social'?'<div data-auto-filter></div>':''}
         <div data-auto-items aria-labelledby="${prefix}-list-title"></div>
       </div>
       <aside class="personal-sheet auto-connections" aria-labelledby="${prefix}-connection-title">
-        <h2 id="${prefix}-connection-title">${kind==='social'?'SNS 계정':'Gmail 계정'}</h2>
+        <h2 id="${prefix}-connection-title">${kind==='social'?'SNS 계정':'보내는 계정'}</h2>
         <div data-auto-accounts></div>
         ${kind==='social'?'<details class="auto-channel-setup" data-auto-setup><summary>채널 연결 및 설정</summary><div data-auto-catalog></div></details>':''}
       </aside>
@@ -275,7 +280,7 @@
         view.read=null;
         if(current(view)){
           setControls(view);
-          if(view.needsRefresh&&!view.busy&&location.hash==='#'+view.kind)void load(view);
+          if(view.needsRefresh&&!view.busy&&here(view.kind))void load(view);
           else openPendingDraft(view);
         }
       }
@@ -600,6 +605,7 @@
     if(action==='refresh')return void load(view);
     if(action==='copy-callback')return void copyCallback(view);
     if(action==='setup-jump'){
+      if(view.kind==='mail')showMail('accounts');
       const setup=view.root.querySelector('[data-auto-setup]');
       if(setup)setup.open=true;
       const control=view.root.querySelector(setup?'[data-auto-setup] summary':'[data-auto-accounts] :is([data-auto-action="connect"],[data-auto-action="reconnect"],[data-auto-action="configure"],a.personal-link)');
@@ -635,6 +641,7 @@
     if(value!=='connected'&&value!=='failed'&&!(kind==='social'&&value==='wrong-account'))return '';
     url.searchParams.delete(key);
     history.replaceState(history.state,'',url.href);
+    if(kind==='mail')showMail('accounts');
     if(value==='wrong-account')return '다른 SNS 계정으로 로그인했습니다. 기존 계정은 유지됩니다. 제공사에서 기존 계정을 선택해 다시 연결해 주세요.';
     return value==='connected'?'계정을 연결했습니다.':'연결을 완료하지 못했습니다. 다시 연결해 주세요.';
   }
@@ -682,9 +689,15 @@
     const owner=window.NuriPersonalAccount;
     if(!owner||!['mail','social'].includes(kind)||typeof id!=='string'||!cardIdPattern.test(id))return false;
     activityJump={kind,id,owner};
-    if(location.hash!=='#'+kind)location.hash=kind;
-    else mount(kind);
+    openScreen(kind);
     return true;
+  }
+
+  // 메일은 '보낼 메일' 보기에서 연다. SNS는 화면이 하나다.
+  function openScreen(kind) {
+    if(!here(kind)){location.hash=kind==='mail'?'mail?tab=send':kind;return;}
+    if(kind==='mail')showMail('send');
+    mount(kind);
   }
 
   function restoreActivity(view){
@@ -703,6 +716,7 @@
   function showActivity(view){
     if(activityJump?.owner!==view.owner||activityJump.kind!==view.kind)return;
     const {id}=activityJump;
+    if(view.kind==='mail')showMail('send');
     activityJump=null;
     const item=view.data.items.find(row=>row.id===id);
     if(!item){note(view,'작업을 찾을 수 없습니다. 실행 내역을 새로 확인해 주세요.',true);return;}
@@ -723,6 +737,7 @@
         providerJump={owner:view.owner,id:item.provider,recover:!account?.ready,accountId:item.accountId};
         scrollToProvider(view);
       }else{
+        showMail('accounts');
         const connection=view.root.querySelector('[data-auto-action="connect"],[data-auto-action="pause"],[data-auto-action="configure"]');
         connection?.focus();
       }
@@ -731,11 +746,12 @@
 
   function openPendingDraft(view) {
     if(!current(view)||!view.data||view.loading||view.busy||view.dialog.open||
-       document.visibilityState==='hidden'||location.hash!=='#'+view.kind)return;
+       document.visibilityState==='hidden'||!here(view.kind))return;
     scrollToProvider(view);
     showActivity(view);
     if(approvedDraft?.owner===view.owner&&approvedDraft.kind===view.kind){
       const seed=approvedDraft;
+      if(view.kind==='mail')showMail('send');
       approvedDraft=null;
       // A generated caption may arrive with its card news; keep both so continuing loses no media.
       const account=seed.card&&view.data.accounts.find(a=>imageProviders.includes(a.provider)&&a.ready&&!a.paused);
@@ -763,8 +779,7 @@
     const linked=project&&typeof project.id==='string'&&project.id&&project.id.length<=100?
       {id:project.id,name:typeof project.name==='string'?project.name.slice(0,160):''}:null;
     approvedDraft={kind,title,text,owner,card:media,project:linked};
-    if(location.hash!=='#'+kind)location.hash=kind;
-    else mount(kind);
+    openScreen(kind);
     return true;
   }
 
@@ -800,6 +815,7 @@
     if(prior?.root===root&&prior.owner===owner){
       if(prior.needsRefresh&&!prior.busy&&!prior.loading){
         if(prior.openDraft){
+          if(kind==='mail')showMail('send');
           prior.dialog.showModal();prior.openDraft=false;
           if(prior.form.elements.imageSource?.value==='card')void loadDraftCards(prior);
         }
@@ -854,7 +870,7 @@
     const view=views.get(event.detail?.kind);
     if(!view||!current(view))return;
     view.needsRefresh=true;
-    if(!view.busy&&!view.loading&&location.hash==='#'+view.kind)void load(view);
+    if(!view.busy&&!view.loading&&here(view.kind))void load(view);
   });
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')suspend();});
   window.addEventListener('pagehide',suspend);

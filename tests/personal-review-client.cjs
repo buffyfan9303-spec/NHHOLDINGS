@@ -347,7 +347,7 @@ const cases={
     const box=n=>({id:id(n),address:n+'@b.c',label:'',status:'active'});let rules=[];
     const answer=()=>({accounts:[box(40),box(41)],messages:[],rules,nextCursor:null,errors:[],calendarConnected:true,calendars:[{id:'primary',label:'기본'}],timezones:['Asia/Seoul'],configured:true});
     const state={on:{'GET /api/personal/mail-inbox':(input,json)=>json(answer()),'POST /api/personal/mail-inbox':(input,json)=>{rules=[{accountId:id(40),sender:'saved@x.com',enabled:false,calendarId:'primary',timezone:'Asia/Seoul',durationMinutes:60}];return json({...answer(),rule:rules[0]});}}};
-    const {context,page,errors}=await open(browser,state,{hash:'#mail'});
+    const {context,page,errors}=await open(browser,state,{hash:'#mail?tab=rules'});
     const sender=page.locator('[data-inbox-rule-form] [name=sender]');
     await sender.waitFor({state:'attached'});
     await page.evaluate(()=>{for(const node of document.querySelectorAll('#personal-inbox-root details'))node.open=true;});
@@ -355,7 +355,9 @@ const cases={
     const length=await page.locator('[data-inbox-rule-form] [name=durationMinutes]').inputValue();
     await trip(page);await pause(300);
     assert.equal(await sender.inputValue(),'team@x.com');assert.equal(await page.locator('[data-inbox-rule-form] [name=durationMinutes]').inputValue(),length);
+    await page.locator('[data-mail-link=in]').click();
     await page.locator('#personal-inbox-root').getByRole('button',{name:'다시 조회'}).click();await pause(300);
+    await page.locator('[data-mail-link=rules]').click();
     assert.equal(await sender.inputValue(),'team@x.com');
     await page.locator('[data-inbox-rule-form] [name=accountId]').selectOption(id(41));await pause(200);
     assert.equal(await sender.inputValue(),'','다른 받은편지함 계정에 조건이 옮겨 갔다');
