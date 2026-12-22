@@ -1,5 +1,5 @@
 import {NextRequest,NextResponse} from 'next/server';
-export type Identity={id:string;email?:string;email_confirmed_at?:string;is_anonymous?:boolean};
+export type Identity={id:string;email?:string;email_confirmed_at?:string;is_anonymous?:boolean;identities?:{provider?:string}[]};
 export type AccessStatus='pending'|'approved'|'denied'|'revoked';
 export type AccessScope='personal'|'business';
 export type AccessRecord={email:string;status:AccessStatus;scope?:AccessScope;requestedAt:string;updatedAt:string;reviewedAt?:string;reviewer?:string};
@@ -42,6 +42,13 @@ export async function identity(req:NextRequest):Promise<Identity|null>{
  const token=req.cookies.get('nh_access')?.value;if(!token)return null;
  const result=await authRequest('user',undefined,token);if(result.status===401||result.status===403)return null;
  if(!result.ok)throw new Error('인증 서버 상태를 확인해주세요.');return result.json();
+}
+// Reads how and when this session signed in. Only call it with a token the auth server has just accepted through identity().
+export function signedInRecently(token:string|undefined,methods:string[],within=10*60_000){
+ try{
+  const {amr}=JSON.parse(Buffer.from(token!.split('.')[1],'base64url').toString('utf8')) as {amr:{method:string;timestamp:number}[]};
+  return amr.some(entry=>methods.includes(entry.method)&&Math.abs(Date.now()-entry.timestamp*1000)<=within);
+ }catch{return false;}
 }
 export function authCookies(response:NextResponse,session:{access_token:string;refresh_token:string;expires_in?:number},secure:boolean){
  const options={httpOnly:true,secure,sameSite:'lax' as const,path:'/'};
