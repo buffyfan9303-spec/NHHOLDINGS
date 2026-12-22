@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 7,
+  "revision": 8,
   "goal": "누리원+누리마켓 통합 안정화(설계서 UNIFIED-ONE-MARKET.md)",
   "constraints": {
     "branch": "claude/unified-ops",
@@ -356,21 +356,21 @@
     {
       "id": "F5",
       "title": "배치가 바뀌는 항목(휴대폰 빠른 추가 위치, 메일 화면 구조, 연결 화면 통합)",
-      "status": "pending",
+      "status": "done_local",
       "priority": "P2",
       "batch": "fix-1222",
       "dependsOn": [
         "F3"
       ],
-      "evidence": "시안 3건 작성(claude/one-fix-1222-mock), 사용자 승인 대기"
+      "evidence": "시안 3건 사용자 승인(\"적용\", 2026-12-22T19:28Z). claude/one-layout-1223 로컬 전체 테스트·build 통과."
     },
     {
       "id": "F6",
       "title": "비밀번호 변경 확인, CSP, npm audit, AI 호출 제한 공유, 일부 실패 표시",
-      "status": "done_local",
+      "status": "done",
       "priority": "P1",
       "batch": "fix-1222",
-      "evidence": "2026-12-22 claude/one-security-1222 로컬 전체 테스트·build 통과, npm audit 0건. 토스·카카오·Google 실제 동작 미확인."
+      "evidence": "2026-12-22 claude/one-security-1222 로컬 전체 테스트·build 통과, npm audit 0건. 토스·카카오·Google 실제 동작 미확인. PR #85 병합, 운영 95a67dc 배포와 /api/health·cron 확인."
     }
   ],
   "batches": [
