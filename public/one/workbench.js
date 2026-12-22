@@ -214,7 +214,7 @@
     if(!channels)return '<p role="status" class="workbench-muted">'+(channelError?'연결 상태를 불러오지 못했습니다.':'연결 상태를 확인하고 있습니다.')+'</p>'+
       (channelError?action('상태 다시 확인','retry-channels'):'');
     const {social,mail,drive}=channels;
-    const work=[storageRow('Google Drive','#files',drive,'저장소 열기'),storageRow('Gmail','#mail',mail,'메일 열기')];
+    const work=[storageRow('Google Drive','#files',drive,'저장소 열기'),storageRow('Gmail',mail?.connected&&!mail.paused?'#mail':'#mail?tab=accounts',mail,'메일 열기')];
     const sns=Object.entries(serviceNames).map(([id,name])=>socialRow(name,id,social?.find(row=>row.id===id)));
     const counts={all:work.length+sns.length,attention:0,setup:0};
     for(const item of [...work,...sns]){
@@ -316,7 +316,7 @@
         '<small>'+esc([categories[row.category]||'초안',decisionLabel(row),row.source].filter(Boolean).join(' · '))+'</small></li>','이 주에 만든 프로젝트 초안이 없습니다.')+
       '<h4>발송·게시</h4>'+listReview(deliveries,row=>'<li><strong>'+esc(row.title)+'</strong><small>'+
         esc([row.kind==='mail'?'Gmail':[serviceNames[row.provider]||'SNS',row.channel].filter(Boolean).join(' '),deliveryState(row)].join(' · '))+'</small>'+
-        '<a class="personal-link" href="#'+(row.kind==='mail'?'mail':'social')+'">'+(row.kind==='mail'?'메일 예약에서 보기':'내 SNS에서 보기')+'</a></li>',
+        '<a class="personal-link" href="#'+(row.kind==='mail'?'mail?tab=send':'social')+'">'+(row.kind==='mail'?'보낼 메일에서 보기':'내 SNS에서 보기')+'</a></li>',
         '이 프로젝트에 연결된 메일·SNS 초안이 없습니다.')+'</section>';
   }
   function weeklyReport(project,review,maxRows=Infinity){

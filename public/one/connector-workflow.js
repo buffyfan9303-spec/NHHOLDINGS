@@ -20,9 +20,9 @@
 
   const PROVIDERS = [
     {
-      id: 'gmail', name: 'Gmail', kind: 'oauth',
+      id: 'gmail', name: 'Gmail', title: 'Gmail · 메일에서 할 일', kind: 'oauth',
       summary: '‘누리원’ 라벨을 붙인 메일의 연락처·기한·출처를 확인해 할 일과 일정 제안으로 저장하고, 답장은 승인 대기 초안으로만 만듭니다.',
-      scope: ['요청 권한: 메일 제목·보낸 사람·미리보기 읽기(읽기 전용)', '누리원은 이 연결로 메일을 보내거나 삭제하지 않습니다. 답장 초안은 ‘메일 예약’의 초안으로 들어가며 직접 승인해야 발송됩니다.'],
+      scope: ['요청 권한: 메일 제목·보낸 사람·미리보기 읽기(읽기 전용)', '누리원은 이 연결로 메일을 보내거나 삭제하지 않습니다. 답장 초안은 ‘보낼 메일’의 초안으로 들어가며 직접 승인해야 발송됩니다.'],
       api: 'Gmail API', credentials: ['클라이언트 ID', '클라이언트 보안 비밀번호'], steps: GOOGLE_APP,
     },
     {
@@ -87,6 +87,8 @@
   const savedMail = new Set();
   let approvals = [], approvalsError = false;
   let pending = null, writing = false, keptReply = null;
+  // 메일·SNS·파일 연결 상태. null은 확인 중, false는 확인 실패다.
+  let channels = null, inboxes = null;
 
   function h(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -227,6 +229,76 @@
     if (s.expired) return badge('다시 연결 필요', 'warn');
     if (provider.kind === 'oauth' && s.configured) return badge('계정 연결 필요', 'idle');
     return badge('설정 필요', 'warn');
+  }
+
+  // 메일·SNS·파일은 각자의 화면에서 연결한다. 여기서는 상태를 한곳에 모으고 그 화면의 연결 자리로 보낸다. rank는 위 정렬과 같고 -1은 확인 중이다.
+  const SOCIAL = {instagram: 'Instagram', threads: 'Threads', youtube: 'YouTube', x: 'X'};
+  function accountState(connected, waiting, configured, many) {
+    if (waiting) return {rank: 1, text: many && connected ? connected + '개 연결 · ' + waiting + '개 다시 연결' : '다시 연결 필요', tone: 'warn'};
+    if (connected) return {rank: 0, text: many ? connected + '개 연결됨' : '연결됨', tone: 'ok'};
+    return configured ? {rank: 1, text: '계정 연결 필요', tone: 'idle'} : {rank: 2, text: '설정 필요', tone: 'warn'};
+  }
+  function channelRows() {
+    const from = (source, read) => {
+      if (source === null) return {rank: -1, text: '확인 중', tone: 'idle'};
+      const row = source && read(source);
+      return row || {rank: 3, text: '확인 불가', tone: 'warn'};
+    };
+    const single = row => row && (row.connected && row.paused ? {rank: 0, text: '발송 일시정지', tone: 'warn'}
+      : accountState(row.connected ? 1 : 0, !row.connected && row.hasSavedConnection ? 1 : 0, row.configured));
+    return [
+      {name: '보내는 Gmail', href: '#mail?tab=accounts', ...from(channels, data => single(data.mail))},
+      {name: '받은편지함 Gmail', href: '#mail?tab=accounts', ...from(inboxes, data => {
+        const active = data.accounts.filter(row => row?.status === 'active').length;
+        return accountState(active, data.accounts.length - active, data.configured !== false, true);
+      })},
+      ...Object.entries(SOCIAL).map(([id, name]) => {
+        const found = channels && Array.isArray(channels.social) ? channels.social.find(row => row?.id === id) : null;
+        return {name, href: '#social', social: id, recover: !!found?.stale, ...from(channels, () => found && (found.connected && found.paused && !found.stale
+          ? {rank: 0, text: found.connected + '개 연결 · ' + found.paused + '개 일시정지', tone: 'warn'}
+          : accountState(found.connected, found.stale, found.configured, true)))};
+      }),
+      {name: 'Google Drive', href: '#files', ...from(channels, data => single(data.drive))},
+    ];
+  }
+  function channelEntry(row) {
+    const link = h('a', {class: 'cw-link', href: row.href}, h('h3', {text: row.name}), badge(row.text, row.tone));
+    if (row.social) link.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (window.NuriPersonalAutomation?.focusProvider(row.social, row.recover)) event.preventDefault();
+    });
+    return h('li', {class: 'cw-entry'}, link);
+  }
+  function countParts(rows) {
+    const ranks = [...PROVIDERS.map(rank), ...rows.map(row => row.rank)];
+    const count = value => ranks.filter(item => item === value).length;
+    return ['연결됨 ' + count(0) + '/' + ranks.length, ...[[1, '계정 연결 필요 '], [2, '설정 필요 '], [3, '확인 불가 '], [-1, '확인 중 ']]
+      .filter(([value]) => count(value)).map(([value, label]) => label + count(value))];
+  }
+  function paintChannels() {
+    const list = root.querySelector('[data-cw-channels]'), count = root.querySelector('.cw-count');
+    if (!list || !count) return;
+    const rows = channelRows();
+    const at = [...list.children].findIndex(item => item.contains(document.activeElement));
+    list.replaceChildren(...rows.map(channelEntry));
+    if (at >= 0) list.children[at].querySelector('a').focus({preventScroll: true});
+    count.replaceChildren(...countParts(rows).map(text => h('li', {text})));
+  }
+  // 두 조회는 서로 기다리지 않고, 실패해도 업무 도구 목록은 그대로 쓴다.
+  function loadChannels() {
+    const signal = controller.signal, headers = {'X-Personal-Account': owner};
+    const read = async url => {
+      const response = await fetch(url, {cache: 'no-store', credentials: 'same-origin', signal, headers});
+      const result = await response.json();
+      return response.ok && result && typeof result === 'object' ? result : false;
+    };
+    const settle = (request, apply) => void request.catch(() => false).then(value => {
+      if (signal.aborted || !alive()) return;
+      apply(value);
+      paintChannels();
+    });
+    settle(read('/api/personal/workbench?view=channels'), value => { channels = value; });
+    settle(read('/api/personal/mail-inbox?view=accounts'), value => { inboxes = value && Array.isArray(value.accounts) ? value : false; });
   }
   function focusCard(id) {
     const entry = cards.get(id);
@@ -662,8 +734,8 @@
         form.reset();
         done.hidden = false;
         done.replaceChildren('초안을 만들었습니다. 아직 발송되지 않았습니다. ',
-          h('a', {href: '#mail', class: 'personal-link', text: '메일 예약에서 확인하고 승인하기'}));
-        say(provider.id, '초안을 메일 예약에 넣었습니다. 승인 전에는 발송되지 않습니다.');
+          h('a', {href: '#mail?tab=send', class: 'personal-link', text: '보낼 메일에서 확인하고 승인하기'}));
+        say(provider.id, '초안을 ‘보낼 메일’에 넣었습니다. 승인 전에는 발송되지 않습니다.');
         window.dispatchEvent(new Event('personal-automation-changed'));
       });
     });
@@ -771,7 +843,7 @@
 
   function card(provider) {
     const s = state(provider);
-    const title = h('h3', {id: 'cw-' + provider.id + '-title', text: provider.name});
+    const title = h('h3', {id: 'cw-' + provider.id + '-title', text: provider.title || provider.name});
     const status = h('p', {class: 'cw-status', role: 'status'});
     const body = h('div', {class: 'cw-body'});
     body.append(p(provider.summary, 'cw-summary'));
@@ -810,8 +882,6 @@
 
   function paintAll() {
     cards.clear(); painters.clear();
-    const head = h('div', {class: 'cw-head'},
-      h('div', {class: 'cw-title', 'aria-hidden': 'true'}, h('span', {text: 'nuri@one'}), h('span', {text: ' ~ connectors $ '}), h('span', {class: 'cw-cursor', text: '_'})));
     const reloadButton = h('button', {type: 'button', class: 'cw-text-button', text: '다시 불러오기', data: {cwReload: '1'}});
     const message = h('p', {class: 'cw-global', role: 'status', data: {cwGlobal: '1'}});
     if (notice) { message.textContent = notice.text; message.classList.toggle('is-error', notice.error); message.setAttribute('role', notice.error ? 'alert' : 'status'); }
@@ -821,20 +891,19 @@
         button.addEventListener('click',()=>focusCard(id));
         return button;
       }));
-    const panel = h('div', {class: 'cw-panel'}, head, message);
+    const panel = h('div', {class: 'cw-panel'}, message);
     if (loadError) panel.append(h('div', {class: 'cw-overview'}, p(loadError, 'cw-status is-error'), reloadButton));
     else if (!loaded) panel.append(p('연결 상태를 불러오는 중입니다…', 'cw-empty'));
     else {
       const sorted = PROVIDERS.map(provider => ({provider, rank: rank(provider)})).sort((x, y) => x.rank - y.rank);
-      const count = value => sorted.filter(item => item.rank === value).length;
-      const parts = ['연결됨 ' + count(0) + '/' + PROVIDERS.length];
-      if (count(1)) parts.push('계정 연결 필요 ' + count(1));
-      if (count(2)) parts.push('설정 필요 ' + count(2));
-      if (count(3)) parts.push('확인 불가 ' + count(3));
+      const rows = channelRows(), parts = countParts(rows);
       const links = h('div', {class: 'cw-related'},
         h('a', {class: 'personal-link', href: '#guide-connections', text: '서비스 연결 가이드'}),
-        h('a', {class: 'personal-link', href: '/personal?workbench=connect#workbench', text: '연결 관리'}));
+        h('a', {class: 'personal-link', href: '/personal?workbench=connect#workbench', text: 'AI 구독 연결'}));
       panel.append(h('div', {class: 'cw-overview'}, h('ul', {class: 'cw-count', 'aria-label': '연결 상태 요약'}, parts.map(text => h('li', {text}))), reloadButton),
+        h('h2', {class: 'cw-group', text: '메일·SNS·파일'}),
+        h('ul', {class: 'cw-channels', data: {cwChannels: '1'}}, rows.map(channelEntry)),
+        h('h2', {class: 'cw-group', text: '업무 도구'}),
         h('ul', {class: 'cw-grid'}, sorted.map(item => card(item.provider))), flow, links);
     }
     root.replaceChildren(panel);
@@ -842,6 +911,7 @@
 
   // ---- 수명 주기 -----------------------------------------------------------
   async function reload(done, focusId) {
+    loadChannels();
     const result = await call();
     if (!Array.isArray(result.services)) throw Error('서버 응답 형식이 올바르지 않습니다.');
     services = new Map(result.services.filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
@@ -992,6 +1062,7 @@
     pending = null;
     controller?.abort();
     controller = null; owner = null; appliedService = ''; busy = false; writing = false; keptReply = null; loaded = false; loadError = ''; notice = null; openId = null; returnId = null;
+    channels = null; inboxes = null;
     services = new Map(); callback = ''; serverTasks = []; projects = [];
     cards.clear(); results.clear(); proposals.clear(); outcomes.clear(); painters.clear(); savedMail.clear(); approvals = []; approvalsError = false;
     if (root) { root.removeAttribute('aria-busy'); root.replaceChildren(); }
