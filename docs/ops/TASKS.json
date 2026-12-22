@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 6,
+  "revision": 7,
   "goal": "누리원+누리마켓 통합 안정화(설계서 UNIFIED-ONE-MARKET.md)",
   "constraints": {
     "branch": "claude/unified-ops",
@@ -324,34 +324,34 @@
     {
       "id": "F1",
       "title": "메일 규칙·캘린더 등록·예약 메일·SNS 결함 수정",
-      "status": "done_local",
+      "status": "done",
       "priority": "P0",
       "batch": "fix-1222",
-      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인."
+      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인. 2026-12-22 PR #84 병합, 운영 b5202f1 배포. /api/health 정상, cron 200 확인."
     },
     {
       "id": "F2",
       "title": "원클릭 만들기 품질·보류 변경·기한 수정",
-      "status": "done_local",
+      "status": "done",
       "priority": "P0",
       "batch": "fix-1222",
-      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인."
+      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인. 2026-12-22 PR #84 병합, 운영 b5202f1 배포. /api/health 정상, cron 200 확인."
     },
     {
       "id": "F3",
       "title": "탭 이동 입력 보존과 업무 화면 결함 수정",
-      "status": "done_local",
+      "status": "done",
       "priority": "P0",
       "batch": "fix-1222",
-      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인."
+      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인. 2026-12-22 PR #84 병합, 운영 b5202f1 배포. /api/health 정상, cron 200 확인."
     },
     {
       "id": "F4",
       "title": "서버·화면 독립 검토 지적 반영, AI 만들기 요청 중복 저장 방지",
-      "status": "done_local",
+      "status": "done",
       "priority": "P0",
       "batch": "fix-1222",
-      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인."
+      "evidence": "2026-12-22 claude/one-fix-1222 통합본 로컬: typecheck·build 통과, unit 86 pass 1 skip, one·client 3묶음 통과(Chromium·WebKit). 실계정·실기기·운영 미확인. 2026-12-22 PR #84 병합, 운영 b5202f1 배포. /api/health 정상, cron 200 확인."
     },
     {
       "id": "F5",
@@ -362,7 +362,15 @@
       "dependsOn": [
         "F3"
       ],
-      "evidence": "시안 승인 후 진행"
+      "evidence": "시안 3건 작성(claude/one-fix-1222-mock), 사용자 승인 대기"
+    },
+    {
+      "id": "F6",
+      "title": "비밀번호 변경 확인, CSP, npm audit, AI 호출 제한 공유, 일부 실패 표시",
+      "status": "done_local",
+      "priority": "P1",
+      "batch": "fix-1222",
+      "evidence": "2026-12-22 claude/one-security-1222 로컬 전체 테스트·build 통과, npm audit 0건. 토스·카카오·Google 실제 동작 미확인."
     }
   ],
   "batches": [
