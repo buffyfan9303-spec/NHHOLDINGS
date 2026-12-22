@@ -297,6 +297,7 @@ async function extras(page,label,engine,width){
     const view=url.searchParams.get('view'),header=req.headers()['x-personal-account'];
     if(header)headers.add(header);
     if(req.method()!=='GET'&&url.pathname!=='/api/personal/connectors')return json({error:'mock is read-only'},400);
+    if(url.pathname==='/api/personal/mail-inbox')return json({accounts:[],rules:[],reviews:[],configured:false});
     if(url.pathname==='/api/personal'){
       if(url.searchParams.has('week'))return json({agenda:[]});
       return json({account:{id:who,email:who===owner?'first@example.invalid':'second@example.invalid',owner:false},items:[],agenda:[],projects:who===owner?[{id:project.id,name:project.name}]:[]});
