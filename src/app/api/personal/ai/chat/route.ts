@@ -3,7 +3,7 @@ import {automationActor} from '@/lib/personal-automation-access';
 import {projectPreset,workbenchProject} from '@/lib/personal-workbench';
 import {personalAISkill,personalAISkillPreset} from '@/lib/personal-ai-skills';
 import {personalAIProfile} from '@/lib/personal-ai-profile';
-import {body, failure, limit, MarketError, requireOrigin} from '@/lib/security';
+import {body, failure, sharedLimit, MarketError, requireOrigin} from '@/lib/security';
 import {
   assertPersonalAIConfigured, generatePersonalAI, isPersonalAIProvider, streamPersonalAI, type PersonalAIMessage,
 } from '@/lib/personal-ai-providers';
@@ -61,7 +61,7 @@ export async function POST(req:NextRequest){
     if(mode==='content-pack'&&!project)throw new MarketError('콘텐츠 묶음에 연결할 프로젝트를 선택해 주세요.');
     if(mode==='mail'&&!hasMailRecipient(prompt))throw new MarketError('메일 초안에는 받는 이메일 주소 한 개를 적어 주세요.');
     await assertPersonalAIConfigured(actor.id,provider);
-    limit('personal-ai-chat:'+actor.id,12);
+    await sharedLimit('personal-ai-chat:'+actor.id,12);
     // 요청 ID는 결과를 만드는 작업에만 쓴다. 없는 요청(이전 화면)은 예전처럼 처리한다.
     if(input.requestId!==undefined&&(typeof input.requestId!=='string'||!uuid.test(input.requestId)))throw new MarketError('요청 식별자를 확인해 주세요.');
     const requestId=mode!=='chat'&&mode!=='brief'&&input.requestId?input.requestId.toLowerCase():'';

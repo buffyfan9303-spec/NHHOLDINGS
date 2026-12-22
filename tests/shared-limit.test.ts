@@ -99,3 +99,30 @@ test('sign-in is also limited per account, so changing the caller address does n
     for(const [key,value] of [['DATABASE_URL',previous.url],['MARKET_ORIGIN',previous.origin],['SUPABASE_URL',previous.supabase]] as const)if(value===undefined)delete process.env[key];else process.env[key]=value;
   }
 });
+
+test('paid AI calls count together across server instances',async()=>{
+  const db=await fixture(),previous={pool:g.nhPool,fetch:globalThis.fetch,env:{...process.env}},origin='http://127.0.0.1:3120';
+  const actor={id:'00000000-0000-4000-8000-000000000001',email:'owner@example.invalid',email_confirmed_at:new Date().toISOString()};
+  let outside=0;
+  try{
+    Object.assign(process.env,{DATABASE_URL:'postgres://unused.invalid/x',MARKET_MODE:'test',MARKET_ORIGIN:origin,SUPABASE_URL:'https://auth.example.invalid',SUPABASE_PUBLISHABLE_KEY:'test-only',SESSION_SECRET:'test-only-shared-limit-secret-32-characters',OPERATOR_EMAIL:actor.email,OPERATOR_USER_ID:actor.id});
+    const query=async(sql:string,args?:unknown[])=>{if(sql.startsWith('SELECT pg_advisory'))return {rows:[],rowCount:1};const result=await db.query(sql,args as never);return {...result,rowCount:result.affectedRows??result.rows.length};};
+    g.nhPool={query,connect:async()=>({query,release(){}})};
+    globalThis.fetch=async input=>{if(String(input)==='https://auth.example.invalid/auth/v1/user')return Response.json(actor);outside++;return new Response('{}',{status:500});};
+    const [chat,create,providers]=await Promise.all([import('../src/app/api/personal/ai/chat/route'),import('../src/app/api/personal/create/route'),import('../src/app/api/personal/ai/providers/route')]);
+    const call=async(route:{POST(req:NextRequest):Promise<Response>},body:unknown)=>(await route.POST(new NextRequest(origin+'/api/personal',{method:'POST',headers:{origin,cookie:'nh_access=token','x-personal-account':actor.id},body:JSON.stringify(body)}))).status;
+    assert.equal(await call(providers,{action:'save',provider:'openai',model:'gpt-4.1-mini',apiKey:'api-fixture-one'}),200);
+    const calls:[string,{POST(req:NextRequest):Promise<Response>},unknown][]=[['chat',chat,{provider:'openai',mode:'chat',prompt:'안녕하세요'}],['create',create,{action:'create'}],['refine',create,{action:'refine'}],['verify',providers,{action:'verify',provider:'openai'}]];
+    for(const [name,route,body] of calls)assert.notEqual(await call(route,body),429,name);
+    // The other instances have used up the minute; this one has made a single call of each kind.
+    await db.query("UPDATE nh_documents SET data=jsonb_set(data,'{count}','99') WHERE kind='personal-rate-limit'");
+    outside=0;
+    for(const [name,route,body] of calls)assert.equal(await call(route,body),429,name);
+    assert.equal(outside,0,'a refused request never reaches the AI provider');
+  }finally{
+    g.nhPool=previous.pool;globalThis.fetch=previous.fetch;
+    for(const key of Object.keys(process.env))if(!(key in previous.env))delete process.env[key];
+    Object.assign(process.env,previous.env);
+    await db.close();
+  }
+});

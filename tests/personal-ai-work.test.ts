@@ -30,7 +30,7 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
   ]);
   let onInsert:((args:unknown[])=>void)|null=null;
   g.nhPool={query:async (statement:string,args:unknown[]=[])=>{
-    if(/^\s*INSERT/i.test(statement))onInsert?.(args);
+    if(/^\s*INSERT/i.test(statement)&&args[0]!=='personal-rate-limit')onInsert?.(args);
     const result=await db.query(statement,args);
     return {...result,rowCount:result.rows.length||result.affectedRows};
   }};
