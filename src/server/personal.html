@@ -88,16 +88,8 @@
    </nav>
    <p id="personal-message" class="personal-message" role="status">내 업무를 불러오고 있습니다.</p>
    <section data-personal-view="home" class="personal-home" aria-labelledby="personal-home-title">
-    <div class="personal-sheet personal-today-sheet">
-     <div class="personal-section-head"><div class="personal-agenda-heading"><h2 id="personal-home-title" tabindex="-1">오늘 확인할 일</h2><p id="personal-today-summary" class="personal-agenda-line" hidden></p></div><a href="#tasks" class="personal-link">할 일 전체</a></div>
-     <div id="personal-today"></div>
-     <section id="personal-resume" class="personal-section-break" hidden></section>
-     <div class="personal-section-head personal-section-break"><div class="personal-agenda-heading"><h2>다가오는 일정</h2><p id="personal-upcoming-summary" class="personal-agenda-line" hidden></p></div><a href="#schedule" class="personal-link">일정 전체</a></div>
-     <div id="personal-upcoming"></div>
-     <section id="personal-home-create" class="personal-section-break personal-home-create" aria-labelledby="personal-home-create-title" hidden></section>
-    </div>
     <section class="personal-sheet personal-quick-sheet" aria-labelledby="personal-quick-title">
-     <div class="personal-planning-actions"><a class="personal-link" href="#workbench">업무 작업대</a><a class="personal-link" href="#search">업무 검색</a><a class="personal-link" href="#connector-workflow">서비스 연결 작업</a></div>
+     <div class="personal-quick-entry">
      <h2 id="personal-quick-title">빠른 기록</h2>
      <form id="personal-quick" class="personal-quick">
       <label for="personal-quick-title-input">할 일 또는 메모</label>
@@ -107,7 +99,17 @@
        <button type="submit" name="kind" value="note" class="btn">메모 추가</button>
       </div>
      </form>
+     </div>
+     <div class="personal-planning-actions"><a class="personal-link" href="#workbench">업무 작업대</a><a class="personal-link" href="#search">업무 검색</a><a class="personal-link" href="#connector-workflow">서비스 연결 작업</a></div>
     </section>
+    <div class="personal-sheet personal-today-sheet">
+     <div class="personal-section-head"><div class="personal-agenda-heading"><h2 id="personal-home-title" tabindex="-1">오늘 확인할 일</h2><p id="personal-today-summary" class="personal-agenda-line" hidden></p></div><a href="#tasks" class="personal-link">할 일 전체</a></div>
+     <div id="personal-today"></div>
+     <section id="personal-resume" class="personal-section-break" hidden></section>
+     <div class="personal-section-head personal-section-break"><div class="personal-agenda-heading"><h2>다가오는 일정</h2><p id="personal-upcoming-summary" class="personal-agenda-line" hidden></p></div><a href="#schedule" class="personal-link">일정 전체</a></div>
+     <div id="personal-upcoming"></div>
+     <section id="personal-home-create" class="personal-section-break personal-home-create" aria-labelledby="personal-home-create-title" hidden></section>
+    </div>
     <section class="personal-sheet personal-links-sheet" aria-labelledby="personal-pinned-title">
      <div class="personal-section-head"><h2 id="personal-pinned-title">자주 여는 곳</h2><a href="#links" class="personal-link">바로가기 관리</a></div>
      <div id="personal-pinned"></div>

@@ -119,7 +119,8 @@ h1,h2 {margin:0;font-weight:680;line-height:1.28;letter-spacing:-.025em}
 #personal-title:focus {outline:none}
 h2 {font-size:17px}
 .personal-home {display:grid;grid-template-areas:'today quick' 'today links';grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);grid-template-rows:min-content 1fr;align-items:start;align-content:start;gap:16px}
-.personal-quick-sheet {grid-area:quick}
+.personal-quick-sheet {grid-area:quick;display:flex;flex-direction:column}
+.personal-quick-sheet .personal-planning-actions {order:-1}
 .personal-today-sheet {grid-area:today}
 .personal-links-sheet {grid-area:links}
 .personal-items {max-width:880px}
@@ -257,11 +258,15 @@ h2 {font-size:17px}
   .personal-mobile-nav :is([aria-current=page],[aria-current=location],[aria-current=true])::before {
     content:"";position:absolute;top:-1px;inset-inline:calc(50% - 9px);height:2px;background:currentColor;
   }
-  .personal-home {grid-template-areas:'today' 'quick' 'links';grid-template-columns:minmax(0,1fr);grid-template-rows:auto;gap:9px}
+  .personal-home {grid-template-areas:'quick' 'today' 'shortcuts' 'links';grid-template-columns:minmax(0,1fr);grid-template-rows:auto;gap:9px}
   .personal-home :is(.personal-today-sheet,.personal-links-sheet) {
     padding:3px var(--personal-panel-pad) 7px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;
   }
-  .personal-quick {gap:4px;margin-top:6px}
+  /* 휴대폰: 빠른 기록 입력칸을 맨 위에 두고, 이동 링크 세 개는 목록 아래로 내린다. */
+  .personal-quick-sheet {display:contents}
+  .personal-quick-entry {grid-area:quick;min-width:0;padding:8px var(--personal-panel-pad) 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+  .personal-quick-sheet .personal-planning-actions {grid-area:shortcuts;padding-inline:var(--personal-panel-pad)}
+  .personal-quick {gap:4px;margin-top:2px}
   .personal-form {gap:6px}
   .personal-form-actions {gap:6px;margin-top:2px}
   .personal-app .btn {padding:5px 10px;min-width:44px}
