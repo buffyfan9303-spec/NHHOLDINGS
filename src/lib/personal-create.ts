@@ -95,6 +95,9 @@ export function validateContent(k:CreateKind,raw:unknown,before?:CreateContent):
     const products=list(p,o.products,'상품',4,12).map((r,i)=>{const x=obj(r);return {name:str(p,x.name,'상품 '+(i+1)+' 이름',40),category:str(p,x.category,'상품 '+(i+1)+' 분류',16),
       price:int(p,x.price,'상품 '+(i+1)+' 가격',100,100_000_000),description:str(p,x.description,'상품 '+(i+1)+' 설명',120),badge:str(p,x.badge,'상품 '+(i+1)+' 표시',12,true)};});
     products.forEach((row,i)=>{if(row.category&&!categories.includes(row.category))p.add('상품 '+(i+1)+'의 분류는 categories 중 하나여야 합니다.');});
+    // 새로 만들 때 상품이 하나도 없는 분류는 눌러도 빈 화면이므로 뺀다. 고쳐 만들 때는 사용자가 둔 분류를 건드리지 않는다.
+    const empty=before||p.list.length?[]:categories.filter(name=>!products.some(row=>row.category===name));
+    if(empty.length){categories.splice(0,categories.length,...categories.filter(name=>!empty.includes(name)));fixes.push('상품이 없는 분류 제외: '+empty.join(', '));}
     const content:ShopContent={brand:str(p,o.brand,'상호',30),tagline:str(p,o.tagline,'대표 문구',60),intro:str(p,o.intro,'소개',240),
       palette:{accent:color(p,obj(o.palette).accent,'강조','#2f6f5e')},categories,products,
       freeShippingOver:int(p,o.freeShippingOver,'무료배송 기준',0,10_000_000),shippingFee:int(p,o.shippingFee,'배송비',0,100_000),
