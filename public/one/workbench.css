@@ -1,5 +1,5 @@
 .workbench-nav{display:flex;flex-wrap:wrap;gap:4px 1rem;padding-block-end:8px;border-bottom:1px solid var(--line,#a3a9a4);margin-block:.3rem .85rem}
-.workbench-nav button{min-height:44px;padding:0 .1rem;background:none;color:inherit;font:inherit;border:0;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
+.workbench-nav button{min-height:44px;min-width:44px;padding:0 .1rem;background:none;color:inherit;font:inherit;border:0;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
 .workbench-nav button[data-action="refresh"]{margin-inline-start:auto;font-size:.82rem;padding-inline:10px}
 .workbench-nav button[aria-current="page"]{border-bottom-color:var(--teal,#409b80);font-weight:700}
 .workbench-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(1rem,3vw,2.25rem)}
@@ -139,7 +139,7 @@
 [data-auto-item]:focus{outline:2px solid var(--accent,currentColor);outline-offset:2px}
 @media(max-width:480px){
   .workbench-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 6px}
-  .workbench-nav button{min-width:0;white-space:normal;word-break:keep-all;text-wrap:pretty}
+  .workbench-nav button{white-space:normal;word-break:keep-all;text-wrap:pretty}
   .workbench-nav button[data-action="refresh"]{grid-column:4;margin:0;justify-self:end;padding-inline:8px}
 }
 #workbench .workbench-check{display:flex;align-items:center;gap:8px;min-height:44px}

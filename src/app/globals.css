@@ -231,7 +231,7 @@
 .nh-login:before{content:'';pointer-events:none;position:absolute;z-index:-1;left:50%;top:50%;width:min(115vw,1000px);height:900px;background:radial-gradient(ellipse at 50% 32%,#396d5340,transparent 64%);transform:translate(-50%,-63%);animation:nh-login-ambient 16s ease-in-out infinite alternate}
 .nh-login-card{position:relative;isolation:isolate;width:min(100%,344px)}
 .nh-login-card:before{content:'';pointer-events:none;position:absolute;z-index:-1;inset:-38px -34px -25px;border:1px solid #d9eee516;border-radius:22px;background:linear-gradient(150deg,#1c2621d9,#131917e8 42%,#121715f5);box-shadow:0 28px 90px #00000038,inset 0 1px 0 #ffffff06;animation:nh-login-enter 650ms cubic-bezier(.16,1,.3,1) both}
-.nh-wordmark{display:block;width:fit-content;max-width:100%;margin:0 auto;line-height:0}
+.nh-wordmark{display:block;width:fit-content;max-width:100%;margin:-7px auto;padding:7px 0;line-height:0}
 .nh-wordmark img{display:block;width:auto;height:30px;max-width:100%}
 .nh-login-heading{text-align:center;margin:27px 0 28px}
 .nh-login h1{font-size:24px;line-height:1.4;letter-spacing:-.035em;font-weight:550}
@@ -251,7 +251,7 @@
 .nh-login input:focus{border-color:#9bcab6;background-color:#141d18;outline:2px solid #9bcab6;outline-offset:2px;box-shadow:0 0 0 5px #9bcab60c}
 .nh-login-password{position:relative}
 .nh-login-password input{padding-right:48px}
-.nh-login-reveal{position:absolute;right:2px;top:2px;bottom:2px;width:42px;display:grid;place-items:center;color:#a0a6aa;border-radius:5px;padding:0;background:transparent}
+.nh-login-reveal{position:absolute;right:1px;top:1px;bottom:1px;width:44px;display:grid;place-items:center;color:#a0a6aa;border-radius:5px;padding:0;background:transparent}
 .nh-login-reveal:hover{color:#edf0ee;background:#ffffff07}
 .nh-login-submit{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:46px;margin-top:4px;border:1px solid #b4ddca;border-radius:9px;padding:11px 16px;background:linear-gradient(#b4e0cd,#a0d0bb);color:#142b23;font:inherit;font-size:14px;font-weight:650;line-height:1.5;box-shadow:0 2px 3px #00000020,inset 0 1px 0 #e9fff033;transition:border-color 180ms,box-shadow 180ms,transform 180ms cubic-bezier(.2,.8,.2,1),filter 180ms}
 .nh-login-submit:hover:not(:disabled){border-color:#d0f2e0;filter:brightness(1.055);transform:translateY(-1px);box-shadow:0 5px 18px #71ba8d15,inset 0 1px 0 #f4fff433}
@@ -261,7 +261,7 @@
 .nh-login-message{font-size:14px;line-height:1.65;color:#b5ddce;overflow-wrap:anywhere;word-break:keep-all;margin:0;animation:nh-login-enter 240ms ease-out both}
 .nh-login-message.is-error{color:#f1aaa1}
 .nh-login-footer{display:flex;justify-content:center;align-items:baseline;flex-wrap:wrap;gap:5px;margin-top:26px;color:#969c9f;font-size:13px;line-height:1.5}
-.nh-login-toggle{min-height:44px;padding:10px 4px;color:#dce1df;font:inherit;font-size:13px;font-weight:500;border-radius:4px}
+.nh-login-toggle{min-height:44px;min-width:44px;padding:10px 4px;color:#dce1df;font:inherit;font-size:13px;font-weight:500;border-radius:4px}
 .nh-login-toggle:hover{color:#bce4d6}
 .nh-login :is(button,a):focus-visible{outline:2px solid #a9d8c7;outline-offset:4px}
 .nh-login ::selection{background:#395b4f;color:#fff}
