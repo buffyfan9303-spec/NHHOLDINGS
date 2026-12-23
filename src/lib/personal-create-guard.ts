@@ -20,6 +20,10 @@ const topics:Record<Topic,RegExp> = {
 };
 const kept = /그대로|유지|건드리지|바꾸지|변경하지|손대지|고치지|수정하지|제외|빼고|말고|놔두|놔둬|내버려/;
 
+// "가격을 내려", "문구를 줄여"는 상품이 아니라 그 값이나 글을 두고 한 말이다. 조사가 없으면 바로 앞이거나 '좀·조금' 같은 말만 사이에 있을 때만 본다.
+const attribute='(?:가격|금액|값|할인|배송비|배송료|택배비|기준|문구|문장|설명|소개|제목|글|글자|글씨|내용|안내|여백|간격|크기|색|색상|배경|그림자|사진|이미지|표시|배지|뱃지|버튼|질문|답변|이모지|느낌표)';
+const aboutAttribute=new RegExp(attribute+'(?:[을를]\\s(?!.*(?:상품|제품|메뉴|품목|종류)).*|[은는도만]?\\s*(?:(?:좀|조금|더|살짝|많이|다|전부|모두|짧게)\\s*)*)$');
+
 // "가격은 그대로 두고 색만 바꿔"처럼 말은 나왔지만 바꾸지 말라는 뜻이면 말한 것으로 치지 않는다.
 export function mentions(instruction:string,topic:Topic){
   // "배송비 3천 원", "5만 원 이상 무료배송"의 금액은 상품 가격 지시가 아니다.
@@ -30,6 +34,7 @@ export function mentions(instruction:string,topic:Topic){
     // 뒤따르는 말은 이어지는 절 하나까지만 본다("가격은 낮추고 색은 그대로"의 '그대로'는 색 이야기다).
     const rest=text.slice(match.index+match[0].length);
     const clause=rest.match(/^[^,.;!\n]*?(?:(?:고|며|지만|되)(?=\s)|(?=[,.;!\n])|$)/)?.[0]??rest;
+    if(topic==='remove'&&aboutAttribute.test(text.slice(0,match.index).split(/[,.;!\n]|(?:고|며|지만)\s/).at(-1)!))continue;
     const wantsRemoval=topic==='remove'||topic==='structure';
     if(!(wantsRemoval?/^\s*(?:지\s*말|하지\s*말|지\s*않)/.test(rest):kept.test(clause)))return true;
   }

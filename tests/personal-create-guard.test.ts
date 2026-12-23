@@ -63,6 +63,15 @@ test('shop: product lists are compared by name and silent removals are held', ()
   assert.deepEqual(all.rest,[]);
 });
 
+test('lowering a price or shortening text is not permission to drop products', () => {
+  const before = shop(),after = structuredClone(before);
+  after.products=after.products.slice(0,-1);
+  for (const text of ['가격을 조금 내려 주세요','가격 좀 내려줘','프리미엄 가격을 만 원으로 내려 줘','상품 설명을 두 줄로 줄여 주세요','배송비를 내려 주세요','소개 문구 줄여 줘','배지를 빼 주세요'])
+    assert.deepEqual(holdUnasked('shop',before,after,text).held.filter(h=>h.remove).length,1,text);
+  for (const text of ['두 번째 상품을 내려 주세요','상품을 4개로 줄여 줘','가격을 낮추고 마지막 상품은 빼 줘','설명이 긴 상품을 빼 줘','할인 상품을 내려 줘','가격이 제일 비싼 거 빼 줘','프리미엄은 빼 줘','가격 내려 주고 상품 수도 줄여 줘'])
+    assert.deepEqual(holdUnasked('shop',before,after,text).held.filter(h=>h.remove),[],text);
+});
+
 test('dates, contact notes and names in the other kinds are held too', () => {
   const poster = {...draftContent('poster','플리마켓') as PosterContent,headline:'12월 20일 플리마켓',footer:'12월 20일 토요일 성수동'};
   const moved = {...poster,headline:'겨울 플리마켓',footer:'12월 27일 토요일 성수동',palette:{...poster.palette,accent:'#112233'}};
