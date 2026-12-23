@@ -84,8 +84,9 @@ async function upstream(url:string, options:RequestInit={}) {
   }
 }
 
-async function providerJSON<T>(url:string, token:string, options:RequestInit={}) {
+async function providerJSON<T>(url:string, token:string, options:RequestInit={}, answered?:(status:number)=>void) {
   const response=await upstream(url,{...options,headers:{Authorization:'Bearer '+token,Accept:'application/json',...options.headers}});
+  answered?.(response.status);
   if(response.status===401||response.status===403) throw new MarketError('서비스 연결과 접근 권한을 확인해 주세요.',412);
   if(!response.ok) throw new MarketError('서비스에서 요청을 처리하지 못했습니다. 설정과 연결 대상을 확인해 주세요.',502);
   return await response.json() as T;
@@ -707,7 +708,13 @@ async function deliverKakao(owner:string,token:Token) {
   const options={method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:new URLSearchParams({template_object:JSON.stringify({object_type:'text',text,link:{web_url:marketOrigin()+'/personal',
       mobile_web_url:marketOrigin()+'/personal'},button_title:'누리원 열기'})})};
-  const data=await providerJSON<{result_code:number}>('https://kapi.kakao.com/v2/api/talk/memo/default/send',token.accessToken,options);
+  let refused=false;
+  const data=await providerJSON<{result_code:number}>('https://kapi.kakao.com/v2/api/talk/memo/default/send',token.accessToken,options,
+    status=>{refused=status>=400&&status<500&&status!==408;}).catch(async error=>{
+    // 카카오가 분명히 거절했으면 보내지 않은 것이므로 오늘 다시 시도할 수 있게 한다. 응답이 끊겼거나 5xx면 중복을 막기 위해 그대로 둔다.
+    if(refused) await pool().query('DELETE FROM nh_documents WHERE '+doc,['personal-kakao-delivery',owner+':'+today,owner]);
+    throw error;
+  });
   if(data.result_code!==0) throw new MarketError('카카오톡에서 알림을 확인하지 못했습니다.',502);
   return {sent:true};
 }

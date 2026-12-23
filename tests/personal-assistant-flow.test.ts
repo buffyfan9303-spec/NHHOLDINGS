@@ -63,6 +63,7 @@ test('mail → task → one approved calendar event → weekly review, with dupl
   const calendars=new Map<string,Map<string,{status:string;summary:string;description:string}>>();
   const google={posts:0,gets:0,busy:0,post:'ok' as 'ok'|'timeout-created'|'timeout-lost'|'error-created'|'conflict'|'conflict-absent'|'denied'|'bad-body',
     get:'ok' as 'ok'|'down'|'denied'};
+  const kakao={calls:0,mode:'ok' as 'ok'|'lost'|number};
   const calendarOf=(token:string)=>{
     if(!calendars.has(token))calendars.set(token,new Map());
     return calendars.get(token)!;
@@ -79,6 +80,11 @@ test('mail → task → one approved calendar event → weekly review, with dupl
       if(url.origin===env.SUPABASE_URL){
         assert.equal(path,'/auth/v1/user');
         return users[bearer as Account]?json(users[bearer as Account]):new Response(null,{status:401});
+      }
+      if(url.hostname==='kapi.kakao.com'){
+        kakao.calls++;
+        if(kakao.mode==='lost')throw new TypeError('network');
+        return typeof kakao.mode==='number'?json({code:-1},kakao.mode):json({result_code:0});
       }
       assert.match(bearer,/^google-(first|second)$/,'Google 요청은 그 계정의 토큰으로만 나가야 한다');
       if(url.hostname==='gmail.googleapis.com'){
@@ -413,6 +419,21 @@ test('mail → task → one approved calendar event → weekly review, with dupl
       assert.equal((await approve(cut.body.proposal.id)).status,409);
       assert.equal(google.posts,posts);
     } else assert.equal(cut.status,409);
+
+    // --- 카카오 알림: 분명히 거절된 요청만 같은 날 다시 보낼 수 있다 ------------------------------
+    await db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-connectors',$1,$2)",
+      [first.id+':kakao',JSON.stringify({ownerId:first.id,token:seal(JSON.stringify({accessToken:'kakao-first',refreshToken:'fixture',expiresAt:Date.now()+3600_000,connectionId:'kakao'}))})]);
+    const deliver=()=>send('first',{provider:'kakao',action:'deliver'});
+    for(const [mode,status] of [[401,412],[429,502],[400,502]] as const){kakao.mode=mode;assert.equal((await deliver()).status,status);}
+    assert.equal(kakao.calls,3,'거절된 요청은 다시 시도할 수 있다');
+    kakao.mode='lost';
+    assert.equal((await deliver()).status,502);
+    kakao.mode='ok';
+    assert.equal((await deliver()).status,409,'보냈는지 모르면 같은 날 다시 보내지 않는다');
+    await db.query("DELETE FROM nh_documents WHERE kind='personal-kakao-delivery'");
+    assert.equal((await deliver()).body.sent,true);
+    assert.equal((await deliver()).status,409);
+    assert.equal(kakao.calls,5);
 
     // --- 주간 리뷰: 제안·승인·등록·실패와 출처를 프로젝트 단위로 보여 준다 ------------------------
     const week=monday(seoulDay(Date.now()));
