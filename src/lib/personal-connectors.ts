@@ -4,7 +4,7 @@ import type {PoolClient} from 'pg';
 import {pool} from '@/server/postgres.cjs';
 import {personalWorkspace, uuidPattern} from '@/server/personal-workspace.cjs';
 import {editPersonalMail} from './personal-mail';
-import {sameMailTopic,senderAddress,type MailOrigin} from './personal-mail-accounts';
+import {clip,sameMailTopic,senderAddress,type MailOrigin} from './personal-mail-accounts';
 import {readWorkbenchProjects,workbenchProject} from './personal-workbench';
 import {hash, MarketError, marketOrigin, seal, textValue, unseal} from './security';
 
@@ -84,8 +84,9 @@ async function upstream(url:string, options:RequestInit={}) {
   }
 }
 
-async function providerJSON<T>(url:string, token:string, options:RequestInit={}) {
+async function providerJSON<T>(url:string, token:string, options:RequestInit={}, answered?:(status:number)=>void) {
   const response=await upstream(url,{...options,headers:{Authorization:'Bearer '+token,Accept:'application/json',...options.headers}});
+  answered?.(response.status);
   if(response.status===401||response.status===403) throw new MarketError('서비스 연결과 접근 권한을 확인해 주세요.',412);
   if(!response.ok) throw new MarketError('서비스에서 요청을 처리하지 못했습니다. 설정과 연결 대상을 확인해 주세요.',502);
   return await response.json() as T;
@@ -205,7 +206,14 @@ async function access(owner:string,provider:Provider) {
     if(error instanceof ReconnectRequired) await expire();
     throw error;
   }
-  await setToken(owner,provider,fresh,'token',settings!.token!);
+  try {await setToken(owner,provider,fresh,'token',settings!.token!);}
+  catch(error) {
+    // 다른 요청이 먼저 갱신했으면 저장된 토큰을 쓴다. 그 사이 연결 자체가 바뀌었으면 그대로 거절한다.
+    const current=await document<Settings>(owner,provider);
+    const stored=current?.token&&!current.expiredAt?credential<Token>(current.token):undefined;
+    if(!stored||stored.connectionId!==token.connectionId||(stored.expiresAt??0)<=Date.now()+30_000) throw error;
+    return stored;
+  }
   return fresh;
 }
 
@@ -239,10 +247,10 @@ async function gmailMessage(token:string,id:unknown,label:string) {
   const query='?format=metadata&metadataHeaders=Subject&metadataHeaders=From';
   const row=await providerJSON<Message>(gmailRoot+'messages/'+id+query,token);
   if(!row.labelIds?.includes(label)||row.id!==id) throw new MarketError('누리원 라벨이 붙은 메일을 선택해 주세요.',404);
-  const header=(name:string)=>row.payload?.headers?.find(item=>item.name===name)?.value?.replace(/[\r\n\x00-\x1f]/g,' ').trim()||'';
-  const from=header('From').slice(0,300);
+  const header=(name:string)=>row.payload?.headers?.find(item=>item.name.toLowerCase()===name.toLowerCase())?.value?.replace(/[\r\n\x00-\x1f]/g,' ').trim()||'';
+  const from=clip(header('From'),300);
   const address=/<([^<>\s]+)>$/.exec(from)?.[1]??from;
-  return {id,title:header('Subject').slice(0,150)||'제목 없는 메일',from,
+  return {id,title:clip(header('Subject'),150)||'제목 없는 메일',from,
     address:/^[^@\s<>]+@[^@\s<>]+$/.test(address)?address:'',snippet:(row.snippet??'').slice(0,480)};
 }
 
@@ -332,9 +340,10 @@ const linkedItemId=(row:Approval)=>row.receipt?.eventId?stableId('linked-calenda
 export type CalendarApproval = ReturnType<typeof publicApproval>;
 
 // 본인 계정의 일정 제안·승인·등록·실패 기록. 주간 리뷰는 프로젝트와 주(한국 시간)를 넘겨 그 범위만 읽는다.
+// 결과를 모르는 등록은 같은 할 일의 새 제안을 막으므로 최신 등록에 밀려 보이지 않게 되지 않도록 맨 앞에 둔다.
 export async function calendarApprovals(owner:string,filter:{projectId?:string;from?:string;until?:string;limit?:number}={}) {
   const {rows}=await pool().query<{id:string;data:Approval}>(
-    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 ORDER BY updated DESC,id LIMIT 200",
+    "SELECT id,data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 ORDER BY (data->>'state'='uncertain') IS TRUE DESC,updated DESC,id LIMIT 200",
     [approvalKind,owner]);
   const inWindow=(value?:string|null)=>{
     if(!value||!Number.isFinite(Date.parse(value))) return false;
@@ -443,8 +452,8 @@ function settle(found:Lookup,absent:FailureCode):CreateResult {
 }
 
 async function createEvent(target:string,event:string,accessToken:string,plan:Proposal):Promise<CreateResult> {
-  const description=['누리원에서 승인한 일정',plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:'']
-    .filter(Boolean).join('\n').slice(0,600);
+  const description=clip(['누리원에서 승인한 일정',plan.source?.label?'출처: '+plan.source.label:'',plan.source?.contact?'연락: '+plan.source.contact:'']
+    .filter(Boolean).join('\n'),600);
   let response:Response;
   const verify=async()=>settle(await lookupEvent(target,event,accessToken),'not-created');
   try {
@@ -675,7 +684,7 @@ async function readNotion(token:Token) {
   const data=await providerJSON<{results:NotionBlock[]}>(notionRoot+enc(token.resource!)+'/children?page_size=30',token.accessToken,notionOptions);
   return {blocks:data.results.flatMap(block=>{
     const value=block[block.type] as {rich_text?:{plain_text?:string}[]}|undefined;
-    return value?.rich_text?[value.rich_text.map(text=>text.plain_text??'').join('').slice(0,800)].filter(Boolean):[];
+    return value?.rich_text?[clip(value.rich_text.map(text=>text.plain_text??'').join(''),800)].filter(Boolean):[];
   })};
 }
 
@@ -695,11 +704,17 @@ async function deliverKakao(owner:string,token:Token) {
   const claim=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-kakao-delivery',$1,$2) ON CONFLICT DO NOTHING",
     [owner+':'+today,JSON.stringify({ownerId:owner})]);
   if(claim.rowCount!==1) throw new MarketError('오늘의 알림 요청을 이미 처리했습니다.',409);
-  const text=['누리원 오늘 마감 '+tasks.length+'건',...tasks.slice(0,4).map(item=>item.title)].join('\n').slice(0,180);
+  const text=clip(['누리원 오늘 마감 '+tasks.length+'건',...tasks.slice(0,4).map(item=>item.title)].join('\n'),180);
   const options={method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:new URLSearchParams({template_object:JSON.stringify({object_type:'text',text,link:{web_url:marketOrigin()+'/personal',
       mobile_web_url:marketOrigin()+'/personal'},button_title:'누리원 열기'})})};
-  const data=await providerJSON<{result_code:number}>('https://kapi.kakao.com/v2/api/talk/memo/default/send',token.accessToken,options);
+  let refused=false;
+  const data=await providerJSON<{result_code:number}>('https://kapi.kakao.com/v2/api/talk/memo/default/send',token.accessToken,options,
+    status=>{refused=status>=400&&status<500&&status!==408;}).catch(async error=>{
+    // 카카오가 분명히 거절했으면 보내지 않은 것이므로 오늘 다시 시도할 수 있게 한다. 응답이 끊겼거나 5xx면 중복을 막기 위해 그대로 둔다.
+    if(refused) await pool().query('DELETE FROM nh_documents WHERE '+doc,['personal-kakao-delivery',owner+':'+today,owner]);
+    throw error;
+  });
   if(data.result_code!==0) throw new MarketError('카카오톡에서 알림을 확인하지 못했습니다.',502);
   return {sent:true};
 }
@@ -746,7 +761,7 @@ export async function changeConnector(req:NextRequest,actor:{id:string;email:str
     if(prior) return {task:prior,existing:true,source:await workSource(owner,itemId)??null};
     // 제목·연락·기한·출처는 사용자가 화면에서 확인하고 고친 값이다. 메일 본문은 저장하지 않는다.
     const plain=(value:unknown,label:string,max:number,fallback:string)=>
-      (value===undefined?fallback:textValue(value,label,max,true)).replace(/[\r\n\x00-\x1f\x7f]+/g,' ').trim().slice(0,max);
+      clip((value===undefined?fallback:textValue(value,label,max,true)).replace(/[\r\n\x00-\x1f\x7f]+/g,' ').trim(),max);
     const title=plain(input.title,'제목',160,message.title)||message.title;
     const contact=plain(input.contact,'연락처',200,message.address||message.from);
     const label=plain(input.source,'출처',200,'Gmail · '+message.from)||'Gmail';
@@ -767,8 +782,8 @@ export async function changeConnector(req:NextRequest,actor:{id:string;email:str
     const workspace=personalWorkspace(owner);
     const id=stableId('notion:'+project.id+':'+token.resource);
     const existing=await workspace.get(id);
-    const title=('Notion 참고 자료 · '+project.name).slice(0,160);
-    const draft={kind:'note' as const,title,detail:blocks.join('\n').slice(0,4000),dueOn:null,dueTime:null,done:false,projectId:project.id};
+    const title=clip('Notion 참고 자료 · '+project.name,160);
+    const draft={kind:'note' as const,title,detail:clip(blocks.join('\n'),4000),dueOn:null,dueTime:null,done:false,projectId:project.id};
     const note=existing?await workspace.update(existing,draft):await workspace.create(draft,id);
     if(!note) throw new MarketError('참고 자료가 바뀌었습니다. 다시 확인해 주세요.',409);
     return {saved:true};
@@ -801,10 +816,10 @@ export async function registerMailRuleEvent(owner:string,plan:MailRuleEvent,at=D
   catch {return {state:'no-calendar'};}
   const id=mailApprovalId(plan.key), claim=randomUUID();
   const now=new Date(at).toISOString();
-  const proposal:Proposal={id,taskId:'mail-rule:'+plan.key.slice(0,40),taskVersion:0,title:plan.title.slice(0,150),start:plan.start,end:plan.end,
+  const proposal:Proposal={id,taskId:'mail-rule:'+plan.key.slice(0,40),taskVersion:0,title:clip(plan.title,150),start:plan.start,end:plan.end,
     connectionId:token.connectionId,expiresAt:Date.parse(plan.start),source:plan.source,eventId:plan.eventId,origin:'mail-rule',
     // 뒤에 오는 변경·취소 메일을 이 일정과 이어 보기 위한 최소 정보. 본문·미리보기는 남기지 않는다.
-    ...(plan.mail?{mail:{...plan.mail,from:senderAddress(plan.mail.from)??'',subject:plan.mail.subject.slice(0,150)}}:{})};
+    ...(plan.mail?{mail:{...plan.mail,from:senderAddress(plan.mail.from)??'',subject:clip(plan.mail.subject,150)}}:{})};
   const base:Approval={proposal,createdAt:now,approvedAt:now};
   // 먼저 ‘결과 모름’으로 선점한다. 외부 호출 도중 멈춰도 기록은 사실(확인 전)과 맞고, 다음 시도 시각이 있어 cron이 이어서 확인한다.
   const claimed=await pool().query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live',$1,$2,$3) ON CONFLICT DO NOTHING",

@@ -7,6 +7,8 @@ import {createHash} from 'node:crypto';
 export type MailAccount = {id: string; subject: string; email: string; label?: string; connectedAt: string; status: 'active' | 'expired' | 'revoked'};
 export type AccountRegistry = {accounts: MailAccount[]};
 
+// 글자 수로 자르되 이모지 같은 두 칸 글자를 반으로 남기지 않는다. 반쪽 글자는 Postgres jsonb가 받지 않아 저장이 통째로 실패한다.
+export const clip = (text: string, max: number) => text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
 const accountIdOf = (subject: string) => 'g' + createHash('sha256').update('gmail-account:' + subject).digest('hex').slice(0, 24);
 
 export function maskEmail(email: string) {
@@ -384,7 +386,7 @@ export function evaluateRule(rule: CalendarRule | undefined, mail: {accountId: s
   const end = moment.end ? new Date(moment.end + zone) : new Date(start.getTime() + minutes * 60_000);
   // 하루를 넘는 범위는 한 회의가 아니라 기간 안내일 가능성이 크다.
   if (!(end.getTime() > start.getTime()) || end.getTime() - start.getTime() > 86_400_000) return {action: 'review', reason: 'ambiguous'};
-  const title = mail.message.subject.replace(/[\r\n\0]/g, ' ').trim().slice(0, 120) || '메일 일정';
+  const title = clip(mail.message.subject.replace(/[\r\n\0]/g, ' ').trim(), 120) || '메일 일정';
   return {action: 'create', ...ruleEventKey(mail.ownerId, mail.accountId, mail.message.id), title,
     start: start.toISOString(), end: end.toISOString(), timeZone: rule.timeZone};
 }
