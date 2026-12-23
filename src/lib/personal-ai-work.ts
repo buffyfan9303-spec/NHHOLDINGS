@@ -92,8 +92,9 @@ export function actionInstructions(mode:AIMode,social:Social|null){
 
 function jsonDraft(output:string){
   const clean=output.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
-  try{
-    const parsed:unknown=JSON.parse(clean);
+  // 앞뒤에 설명이 붙은 답은 바깥 중괄호 사이만 다시 읽는다(AI를 다시 부르지 않는다).
+  for(const text of [clean,clean.slice(clean.indexOf('{'),clean.lastIndexOf('}')+1)])try{
+    const parsed:unknown=JSON.parse(text);
     if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed as Record<string,unknown>;
   }catch{}
   throw new MarketError('결과를 저장할 형식으로 받지 못했습니다. 요청을 한 번 더 작성해 주세요.',422);
