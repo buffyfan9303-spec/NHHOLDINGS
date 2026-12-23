@@ -556,6 +556,15 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal((await open(on.link)).status,404,'expired link');
     assert.equal((await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===shopId).link,null);
     assert.equal((await open('/try/short')).status,404);
+    {
+      const holder=globalThis as typeof globalThis&{nhPool?:unknown},live=holder.nhPool;
+      holder.nhPool={query:async()=>{throw new Error('database down');}};
+      try{
+        const down=await open(on.link);
+        assert.equal(down.status,503,'an outage is not reported as an expired link');
+        assert.doesNotMatch(await down.text(),/만료/);
+      }finally{holder.nhPool=live;}
+    }
     assert.equal((await open('/try/'+'A'.repeat(32))).status,404);
 
     // 10. 다른 사용자는 남의 결과를 보거나 바꿀 수 없다(같은 요청 ID여도 각자의 기록).
