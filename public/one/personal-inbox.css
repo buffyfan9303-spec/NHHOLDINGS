@@ -51,7 +51,7 @@
 .inbox-callout {margin:0;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--inset);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .inbox-rule-form .auto-message.is-error {color:var(--danger)}
 @media (prefers-reduced-motion:no-preference) {
-  .inbox-list,.inbox-rule-form {animation:inbox-in .18s ease-out}
+  .inbox-list.is-entering,.inbox-rule-form {animation:inbox-in .18s ease-out}
   @keyframes inbox-in {from {opacity:0;transform:translateY(3px)}}
 }
 @media (max-width:520px) {

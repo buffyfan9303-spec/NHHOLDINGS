@@ -457,7 +457,10 @@
       paint();
       if (message) status(message, tone);
     } catch (error) {
-      if (!signal.aborted) status(error.message, 'error');
+      if (signal.aborted) return;
+      status(error.message, 'error');
+      const pending = state ? null : root.querySelector('[name=source] option[value=""]');
+      if (pending) pending.textContent = '불러오지 못했습니다';
     }
   }
 
@@ -518,7 +521,7 @@
     const form = event.currentTarget;
     const kind = form.elements.kind.value, brief = form.elements.brief.value.trim(), source = form.elements.source.value;
     if ([...brief].length < 4) { status('무엇을 만들지 4자 이상 적어 주세요.', 'error'); form.elements.brief.focus(); return; }
-    if (!source) { status('연결된 AI를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.', 'info'); return; }
+    if (!source) { status('연결된 AI를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.', 'info'); if (!state) void load(); return; }
     requestId ??= uuid();
     const account = owner, signal = controller.signal;
     setBusy(true);
@@ -569,6 +572,7 @@
     source.append(select);
     const note = el('p', 'AI 비서 → API 설정에서 OpenAI·Anthropic·Gemini 키를 연결하면 요청에 맞춘 내용으로 만듭니다. 지금은 기본 초안으로 바로 만들 수 있습니다.', 'create-meta');
     note.dataset.createAiNote = '';
+    note.hidden = true; // 연결 상태를 확인하기 전에는 AI 키가 없다고 말하지 않는다.
     const actions = el('div', null, 'create-submit');
     const go = el('button', '한 번에 만들기', 'btn primary'); go.type = 'submit';
     actions.append(go);

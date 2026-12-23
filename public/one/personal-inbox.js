@@ -113,7 +113,9 @@
       pane.innerHTML='<p class="personal-empty">'+(v.errors.length?'불러온 메일이 없습니다. 위의 계정 오류를 확인해 주세요.':'표시할 받은 메일이 없습니다.')+'</p>';
       return;
     }
-    pane.innerHTML='<ul class="personal-list inbox-list">'+v.messages.map(item=>{
+    // 진입 모션은 목록이 새로 나타날 때만. '더 보기'처럼 이어 그릴 때는 목록 전체를 다시 흐리게 하지 않는다.
+    const shown=pane.querySelector('.inbox-list');
+    pane.innerHTML='<ul class="personal-list inbox-list'+(shown?'':' is-entering')+'">'+v.messages.map(item=>{
       const stamp=Date.parse(item.date);
       const link=safeLink(item.link);
       const account=accountOf(v,item.accountId);
