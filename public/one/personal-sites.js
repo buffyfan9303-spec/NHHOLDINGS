@@ -70,7 +70,7 @@
     if (!date) return '';
     const days = Math.round((Date.parse(date) - Date.parse(today.format(new Date()))) / 86400000);
     const due = days < 0 ? ' · 날짜 지남' : days === 0 ? ' · 오늘' : days <= 30 ? ' · ' + days + '일 남음' : '';
-    return '갱신 ' + date + due;
+    return '갱신 ' + date.replaceAll('-', '.') + due;
   }
 
   function render() {

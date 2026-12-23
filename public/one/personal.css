@@ -137,17 +137,19 @@ h2 {font-size:17px}
 .personal-row:last-child {border-bottom:0;padding-bottom:1px}
 .personal-row-text {flex:1 1 auto;min-width:0;overflow-wrap:anywhere;padding-top:8px}
 .personal-row-text strong {font-size:15px;font-weight:620}
+/* 글자 링크는 글자 위치와 줄 높이를 바꾸지 않고 누르는 영역만 44px로 넓힌다. */
+.personal-row-text strong>a {padding:14px 10px;margin-inline:-10px}
 .personal-row-text p {margin:2px 0 0;white-space:pre-wrap;font-size:13px;color:var(--muted)}
 .personal-row-meta {color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px}
 .personal-row-meta:empty {display:none}
 .personal-late {color:var(--danger)}
 .personal-agenda-heading {min-width:0}
 .personal-today-sheet .personal-row-text strong {display:block;word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
-.personal-agenda-line {margin:2px 0 0;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;word-break:keep-all}
+.personal-agenda-line {margin:2px 0 0;font-size:12px;line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;word-break:keep-all}
 .personal-agenda-line strong {font-weight:700}
 .personal-time {padding-inline-start:3px}
 .personal-row-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px}
-.personal-action {min-height:44px;font-size:13px}
+.personal-action {min-height:44px;min-width:44px;font-size:13px}
 .personal-checkbox {
   min-width:44px;min-height:44px;display:grid;place-items:center;border:0;
   border-radius:7px;background:transparent;color:var(--teal);
@@ -169,7 +171,7 @@ h2 {font-size:17px}
 .personal-date-fields input {margin-top:4px}
 .personal-form-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px}
 .personal-app .btn {
-  min-height:44px;display:inline-flex;align-items:center;justify-content:center;
+  min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center;
   padding:7px 13px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);
   font-weight:570;text-decoration:none;
 }
@@ -269,7 +271,7 @@ h2 {font-size:17px}
   .personal-quick {gap:4px;margin-top:2px}
   .personal-form {gap:6px}
   .personal-form-actions {gap:6px;margin-top:2px}
-  .personal-app .btn {padding:5px 10px;min-width:44px}
+  .personal-app .btn {padding:5px 10px}
   .personal-form :is(input,textarea,select),.personal-quick input {padding-block:6px}
   #personal-editor {padding:var(--personal-panel-pad)}
   #personal-menu {padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
@@ -289,7 +291,7 @@ h2 {font-size:17px}
   }
   #personal-list .personal-row-text strong {display:block;word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
 
-  .personal-action {padding-inline:6px;min-width:44px}
+  .personal-action {padding-inline:6px}
 }
 .personal-revalidating [data-personal-view],
 .personal-revalidating #personal-editor,
