@@ -327,6 +327,14 @@ test('workbench routes and OAuth enforce two authorized account boundaries and r
       .filter((row:{title:string})=>row.title===rule.title);
     assert.deepEqual(recurring.map((row:{dueOn:string})=>row.dueOn).sort(),[dateNow,addPlanningDays(dateNow,7)]);
     assert.equal(recurring.every((row:{projectId:string})=>row.projectId===project.id),true);
+    // Three weeks of missed runs leave one task, for the latest date, and the rule continues from there.
+    const late=new Date(+start+30*86400_000);
+    assert.deepEqual(await runPersonalRecurringTasks(late),{checked:1,generated:1,failed:0});
+    assert.equal((await runPersonalRecurringTasks(late)).generated,0);
+    assert.equal((await getState()).rules[0].nextOn,addPlanningDays(dateNow,35));
+    assert.deepEqual((await (await personal(req('/api/personal','first'))).json()).items
+      .filter((row:{title:string})=>row.title===rule.title).map((row:{dueOn:string})=>row.dueOn).sort(),
+      [dateNow,addPlanningDays(dateNow,7),addPlanningDays(dateNow,28)]);
     const refreshRequest=new URLSearchParams({grant_type:'refresh_token',client_id:client,refresh_token:a.refresh,resource:origin+'/api/one/mcp'});
     const escalated=new URLSearchParams(refreshRequest);
     escalated.set('scope','nuri.workbench offline_access nuri.social.read');
