@@ -207,8 +207,9 @@ async function scenario(page,tag,width,reduced){
  const order=await featured.evaluate(card=>[...card.children].map(n=>n.matches('.create-card-head')?'head':n.matches('.create-actions')?'actions':n.querySelector('.create-changes')?'changes':n.querySelector('.create-checks')?'checks':null).filter(Boolean));
  assert.deepEqual(order,['head','actions','changes','checks']);
  assert.equal(await list.locator('[data-create-family="'+ROOT+'"] .create-badge').textContent(),'판 3개','featured version is not repeated in the list');
- const small=await featured.getByRole('button').evaluateAll(buttons=>buttons.map(b=>b.getBoundingClientRect()).filter(r=>r.height<44).length);
- assert.equal(small,0,'44px touch targets on the featured card');
+ // 카드가 미끄러져 들어오는 동안 WebKit은 44px를 43.99998px로 잰다. 소수점 오차만 허용한다.
+ const small=await featured.getByRole('button').evaluateAll(buttons=>buttons.map(b=>b.getBoundingClientRect()).map(r=>r.height).filter(h=>h<43.99));
+ assert.deepEqual(small,[],'44px touch targets on the featured card');
  await noOverflow(page,'revised '+tag);
  if(shots)await settle(page),await page.screenshot({path:shots+'/create-layout-ready-'+tag+'.png',fullPage:true});
 
