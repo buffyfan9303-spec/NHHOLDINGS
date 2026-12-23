@@ -338,6 +338,27 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
     await api('owner',{action:'mark-published',id:copied.post.id,version:copied.post.version+1},409);
     assert.equal(remote.filter(r=>/\/threads_publish$/.test(r.path)).length,2);
 
+    // 두 시간 넘게 늦은 예약은 게시하지 않고 다시 승인받는다. 이미 만든 미디어를 확인하는 중이면 이어서 게시한다.
+    const age = (id: string, hours: number) => database.query("UPDATE nh_documents SET data=jsonb_set(data,'{scheduledAt}',to_jsonb($2::text)) - 'checkedAt' WHERE id=$1",
+      [accounts.owner.id+':'+id,new Date(Date.now()-hours*3_600_000).toISOString()]);
+    lostPublish = false;
+    const stale = (await approve('owner',await drafts('owner','late post'))).post;
+    await age(stale.id,3);
+    const beforeLate = remote.length, lateRun = await runPersonalSocial();
+    assert.deepEqual([lateRun.review,lateRun.published,remote.length],[1,0,beforeLate]);
+    const late = (await state('owner')).posts.find((p: {id:string})=>p.id===stale.id);
+    assert.deepEqual([late.status,late.uncertain],['review',false]);
+    assert.match(late.error,/2시간/);
+    const again = (await approve('owner',late)).post;
+    await due('owner',again.id);
+    holdMedia = true;
+    await runPersonalSocial();
+    holdMedia = false;
+    await age(again.id,3);
+    assert.equal((await runPersonalSocial()).published,1);
+    lostPublish = true;
+    const publishes = remote.filter(r=>/\/threads_publish$/.test(r.path)).length;
+
     const paused = (await approve('owner',await drafts('owner','paused approval'))).post;
     await api('owner',{action:'pause',accountId:owner.id,paused:true});
     await api('owner',{action:'pause',accountId:owner.id,paused:false});
@@ -349,7 +370,7 @@ test('personal SNS OAuth, approved publication, ambiguous failures and revocatio
     assert.deepEqual(await listConnectedPersonalSocial(accounts.owner.id),[]);
     await due('owner',reconnect.id);
     assert.equal((await runPersonalSocial()).review,1);
-    assert.equal(remote.filter(r=>/\/threads_publish$/.test(r.path)).length,2);
+    assert.equal(remote.filter(r=>/\/threads_publish$/.test(r.path)).length,publishes);
     await api('owner',{action:'disconnect',accountId:owner.id});
     assert.deepEqual((await state('owner')).accounts,[]);
 

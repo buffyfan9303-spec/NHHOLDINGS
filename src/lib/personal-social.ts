@@ -443,6 +443,8 @@ function review(post: Post, uncertain: boolean, error: string): Post {
   return {...post, status: 'review', uncertain, claimUntil: null, error};
 }
 
+// 이보다 늦은 예약은 상황이 달라졌을 수 있어 게시하지 않고 다시 승인받는다(메일 예약과 같은 기준).
+const lateLimit = 2 * 60 * 60_000;
 const interrupted = '게시 응답이 중단되었습니다. 채널에서 실제 게시 여부를 확인해 주세요.';
 
 // failed는 이번 실행에서 게시하지 못했거나 결과를 확인하지 못한 건수다.
@@ -473,6 +475,12 @@ export async function runPersonalSocial() {
       if (post.status === 'publishing') {
         await store.put(kinds.post, id, review(post, true, interrupted), post.version);
         result.review++; result.failed++;
+        return null;
+      }
+      // 미디어를 이미 만들어 처리 상태만 기다리는 게시물은 제시간에 시작한 것이므로 이어서 게시한다.
+      if (!post.container && !(start - Date.parse(post.scheduledAt ?? '') < lateLimit)) {
+        await store.put(kinds.post, id, review(post, false, '예약 시각보다 2시간 넘게 늦어져 게시하지 않았습니다. 내용을 확인하고 다시 승인해 주세요.'), post.version);
+        result.review++;
         return null;
       }
       if (!(await workerAllowed(db, actor))) {
