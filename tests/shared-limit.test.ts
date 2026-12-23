@@ -100,6 +100,23 @@ test('sign-in is also limited per account, so changing the caller address does n
   }
 });
 
+test('sign-up is limited per caller before the shared auth server is asked',async()=>{
+  const previous={url:process.env.DATABASE_URL,origin:process.env.MARKET_ORIGIN,supabase:process.env.SUPABASE_URL,key:process.env.SUPABASE_PUBLISHABLE_KEY,fetch:globalThis.fetch},origin='http://127.0.0.1:3120';let sent=0;
+  try{
+    delete process.env.DATABASE_URL;Object.assign(process.env,{MARKET_ORIGIN:origin,SUPABASE_URL:'https://auth.example.invalid',SUPABASE_PUBLISHABLE_KEY:'test-only'});
+    globalThis.fetch=async()=>{sent++;return new Response('{}',{status:400});};
+    const {POST}=await import('../src/app/api/auth/route');
+    const join=async(ip:string,n:number)=>(await POST(new NextRequest(origin+'/api/auth',{method:'POST',headers:{origin,'x-real-ip':ip},body:JSON.stringify({action:'signup',portal:'market',email:'new'+n+'@example.invalid',password:'long-enough-123'})}))).status;
+    for(let i=0;i<10;i++)assert.notEqual(await join('10.0.3.1',i),429);
+    const before=sent;assert.equal(before,10);
+    assert.equal(await join('10.0.3.1',10),429);assert.equal(sent,before);
+    assert.notEqual(await join('10.0.3.2',11),429);
+  }finally{
+    globalThis.fetch=previous.fetch;
+    for(const [key,value] of [['DATABASE_URL',previous.url],['MARKET_ORIGIN',previous.origin],['SUPABASE_URL',previous.supabase],['SUPABASE_PUBLISHABLE_KEY',previous.key]] as const)if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+});
+
 test('paid AI calls count together across server instances',async()=>{
   const db=await fixture(),previous={pool:g.nhPool,fetch:globalThis.fetch,env:{...process.env}},origin='http://127.0.0.1:3120';
   const actor={id:'00000000-0000-4000-8000-000000000001',email:'owner@example.invalid',email_confirmed_at:new Date().toISOString()};

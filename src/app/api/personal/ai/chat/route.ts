@@ -5,7 +5,7 @@ import {personalAISkill,personalAISkillPreset} from '@/lib/personal-ai-skills';
 import {personalAIProfile} from '@/lib/personal-ai-profile';
 import {body, failure, sharedLimit, MarketError, requireOrigin} from '@/lib/security';
 import {
-  assertPersonalAIConfigured, generatePersonalAI, isPersonalAIProvider, streamPersonalAI, type PersonalAIMessage,
+  assertPersonalAIConfigured, generatePersonalAI, isPersonalAIProvider, maxMessageBytes, streamPersonalAI, type PersonalAIMessage,
 } from '@/lib/personal-ai-providers';
 import {
   actionInstructions, aiInput, aiRecord, applyPersonalAI, briefContext, claimPersonalAIRequest, clearPersonalAIHistory,
@@ -73,14 +73,16 @@ export async function POST(req:NextRequest){
       }
     }
     const cancelled=new AbortController();
-    const session=AbortSignal.any([req.signal,cancelled.signal,AbortSignal.timeout(75_000)]);
+    // 사용자가 멈춘 요청에는 아무것도 보내지 않고, 시간이 다 된 요청에는 이유를 보낸다.
+    const stopped=AbortSignal.any([req.signal,cancelled.signal]);
+    const session=AbortSignal.any([stopped,AbortSignal.timeout(75_000)]);
     let finish=()=>{};
     keepUntil(new Promise<void>(resolve=>{finish=resolve;}));
     const stream=new ReadableStream<Uint8Array>({
       async start(controller){
         let made:ReturnType<typeof aiRecord>|null=null;
         const emit=(event:string,value:unknown)=>{
-          if(!session.aborted)controller.enqueue(encoder.encode('event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n'));
+          if(!stopped.aborted)controller.enqueue(encoder.encode('event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n'));
         };
         try{
           const kst=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
@@ -103,9 +105,11 @@ export async function POST(req:NextRequest){
               conversation.push({role:'user',content:'내 일정과 할 일을 요약할 때만 아래 사실을 사용하세요.\n'+JSON.stringify(context)});
             }else{
               const earlier=(await personalAIHistory(actor.id,project?.id)).filter(record=>record.provider===provider).slice(-6);
-              for(const record of earlier){
-                conversation.push({role:'user',content:record.prompt.slice(0,2000)},{role:'assistant',content:record.response.slice(0,2000)});
-              }
+              const turns=earlier.map((record):PersonalAIMessage[]=>[{role:'user',content:record.prompt.slice(0,2000)},{role:'assistant',content:record.response.slice(0,2000)}]);
+              // 프로젝트 자료와 긴 질문이 겹쳐 전달 한도를 넘으면 오래된 대화부터 뺀다.
+              const size=()=>[...conversation,...turns.flat()].reduce((sum,{content})=>sum+Buffer.byteLength(content),Buffer.byteLength(prompt));
+              while(turns.length&&size()>maxMessageBytes)turns.shift();
+              conversation.push(...turns.flat());
             }
             conversation.push({role:'user',content:prompt});
             for await(const part of streamPersonalAI(actor.id,provider,conversation,{signal:session})){
@@ -132,7 +136,7 @@ export async function POST(req:NextRequest){
           try{await savePersonalAIMessage(actor.id,message);}catch{stored=false;}
           emit('done',{message,stored});
         }catch(error){
-          const message=error instanceof MarketError?error.message:'AI 연결을 확인한 뒤 다시 시도해 주세요.';
+          const message=error instanceof MarketError?error.message:session.aborted?'응답 시간이 지났습니다. 다시 시도해 주세요.':'AI 연결을 확인한 뒤 다시 시도해 주세요.';
           try{emit('error',{message});}catch{}
         }finally{
           // 만들지 못했으면 같은 요청을 다시 받을 수 있게 비운다.

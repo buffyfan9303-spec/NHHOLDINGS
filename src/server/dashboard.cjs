@@ -53,7 +53,7 @@ function marketSnapshot(v){
 async function publicURL(value){
  const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port)fail('공개 HTTPS 주소를 입력하세요.');
  const addresses=await dns.lookup(u.hostname,{all:true});
- if(!addresses.length||addresses.some(({address:a})=>/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|::|fe80:|fc|fd)/i.test(a)))fail('로컬/사설 주소는 연결할 수 없습니다.');return u;
+ if(!addresses.length||addresses.some(({address:a})=>/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.|22[4-9]\.|2[345]\d\.|::|fe[89ab][0-9a-f]:|ff|fc|fd)/i.test(a)))fail('로컬/사설 주소는 연결할 수 없습니다.');return u;
 }
 async function remote(url,options={}){
  const r=await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(30000)});
@@ -957,4 +957,4 @@ async function controller(options){
   return result;
  }};
 }
-module.exports={controller,preflight,parseSitemap,inspectPublication,manualBlog,defaultPublishingSettings,validatePublishingSettings,SOURCES};
+module.exports={controller,publicURL,preflight,parseSitemap,inspectPublication,manualBlog,defaultPublishingSettings,validatePublishingSettings,SOURCES};

@@ -59,6 +59,8 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
         {headers:{'Content-Type':'text/event-stream'}});
     }
     const message=String(init?.body);
+    if(message.includes('설명 붙은 결과'))return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',
+      text:'요청하신 할 일입니다.\n```json\n{"title":"설명 뒤의 할 일","detail":"중괄호 {예시}"}\n```\n확인해 주세요.'}]}]});
     const result=message.includes('카드 테스트')?{title:'세 줄 안내',theme:'mint',slides:[{headline:'첫 장',body:'합성 이미지용',label:'안내'}]}:
       message.includes('일정 테스트')?{title:'고객 미팅',detail:'업무 협의',dueOn:'2026-11-20',dueTime:'14:20'}:
       message.includes('메일 테스트')?{subject:'시험 안내',body:'발송 전 검토용'}:{title:'회의 준비',detail:'다음 안건을 확인',dueOn:null};
@@ -173,6 +175,28 @@ test('approved cloud AI streams responses and writes only explicitly selected pr
   await begun;stopped.abort();await cut.text().catch(()=>'');
   await until(async()=>!(await db.query("SELECT 1 FROM nh_documents WHERE kind='personal-ai-request' AND id=$1",[ids[0]+':'+failedId])).rows.length);
   assert.equal(await tasks(),start+2,'a stopped request stores nothing and frees its ID');
+  // 모델이 JSON 앞뒤에 설명을 붙여도 다시 부르지 않고 저장한다.
+  Date.now=()=>now()+122_000;
+  const wrapped=calls;
+  assert.equal((await run('task','설명 붙은 결과')).action.title,'설명 뒤의 할 일');
+  assert.equal(calls,wrapped+1);
+  // 시간이 다 되어 끝난 요청은 화면에 이유를 알린다(사용자가 멈춘 것과 다르다).
+  const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+  const clock=t.mock.method(AbortSignal,'timeout',(ms:number)=>ms===75_000?deadline.signal:timeout(ms));
+  const waiting=new Promise<void>(resolve=>{asked=resolve;});
+  const slow=await ask('chat','멈춤 테스트');
+  await waiting;deadline.abort(new DOMException('timeout','TimeoutError'));
+  assert.match(await slow.text(),/event: error\ndata: .*시간/);
+  clock.mock.restore();
+  // 긴 대화와 자료가 많은 프로젝트: 한도를 넘으면 오래된 대화부터 덜 보내고 계속 답한다.
+  const long=(n:number)=>'가'.repeat(n),projectId='00000000-0000-4000-8000-0000000000cc';
+  await db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-workbench',$1,$2)",[ids[0],JSON.stringify({ownerId:ids[0],decisions:[],projects:[{
+    id:projectId,name:'긴 프로젝트',rules:long(1600),version:1,sources:Array.from({length:12},(_,i)=>({id:String(i),label:long(80),ref:long(300),addedAt:''}))}]})]);
+  for(let i=0;i<6;i++)await db.query("INSERT INTO nh_documents(workspace,kind,id,data,updated) VALUES('live','personal-ai-message',$1,$2,now()+$3::interval)",[
+    ids[0]+':long-'+i,JSON.stringify({id:'long-'+i,ownerId:ids[0],projectId,provider:'openai',mode:'chat',prompt:'지난 질문 '+i+long(2000),response:long(2000),createdAt:''}),i+' seconds']);
+  const answer=await(await chat(request('/api/personal/ai/chat',ids[0],{method:'POST',body:{mode:'chat',prompt:long(5990)+'새 질문',provider:'openai',projectId}}))).text();
+  assert.match(answer,/event: done/);
+  assert.match(providerInput,/새 질문/);assert.match(providerInput,/지난 질문 5/);assert.doesNotMatch(providerInput,/지난 질문 0/);
   Date.now=now;
   // 서버 취소 설정은 채팅에만 켠다. 원클릭 만들기는 화면을 떠나도 끝까지 만들고 저장해야 한다.
   const deployment=JSON.parse(readFileSync('vercel.json','utf8'));
