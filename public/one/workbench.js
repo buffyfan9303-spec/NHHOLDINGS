@@ -275,6 +275,8 @@
   const calendarDay=(date,offset)=>new Date(Date.parse(date+'T00:00:00Z')+offset*86400000).toISOString().slice(0,10);
   const currentWeek=()=>{const date=today();return calendarDay(date,-((new Date(date+'T00:00:00Z').getUTCDay()+6)%7));};
   const repeatLabels={daily:'매일',weekly:'매주',monthly:'매월'};
+  // 화면에 적는 날짜는 목록과 같은 점 표기. 입력 값·파일 이름·서버로 보내는 값은 그대로다.
+  const shownDay=date=>String(date??'').replaceAll('-','.');
   const listReview=(rows,body,empty)=>rows.length?'<ul class="workbench-list">'+rows.map(body).join('')+'</ul>':'<p class="personal-empty">'+empty+'</p>';
   // 주간 리뷰의 일정·콘텐츠 기록. 서버가 확인한 상태만 표시하고, 확인하지 못한 결과를 완료로 바꿔 쓰지 않는다.
   const scheduleStates={proposed:'승인 대기',expired:'제안 만료',registered:'등록 완료',uncertain:'등록 여부 미확인',failed:'등록 실패'};
@@ -481,7 +483,7 @@
     const available=data.projects.some(project=>project.id===weeklyProject);
     const header='<section class="workbench-week-header"><h2>프로젝트 주간 리뷰</h2>'+
       '<label class="workbench-week-project">프로젝트<select data-weekly-project>'+selectProject(weeklyProject)+'</select></label>'+
-      '<div class="workbench-week-navigation"><p class="workbench-muted">'+esc(weeklyStart+' – '+calendarDay(weeklyStart,6))+' · 한국 시간</p>'+
+      '<div class="workbench-week-navigation"><p class="workbench-muted">'+esc(shownDay(weeklyStart)+' – '+shownDay(calendarDay(weeklyStart,6)))+' · 한국 시간</p>'+
       '<div class="workbench-actions" role="group" aria-label="리뷰 기간">'+action('이전 주','review-previous')+action('이번 주','review-current')+action('다음 주','review-next')+'</div></div></section>';
     if(!available)return header+'<p>리뷰할 프로젝트를 선택해 주세요.</p>';
     if(!weeklyData)return header+'<p>주간 기록을 불러오고 있습니다.</p>';
@@ -496,12 +498,12 @@
     const carry='<section><h3>미완료</h3><p class="workbench-muted">이 주까지 마감이거나 마감일이 없는 미완료 할 일입니다.</p>'+
       '<form class="personal-form" data-form="carry">'+listReview(unfinished,row=>'<li><label class="workbench-check">'+
         (canCarry?'<input type="checkbox" name="item" value="'+esc(row.id)+'">':'')+'<span>'+esc(row.title)+
-        '<small>'+esc(row.dueOn||'마감일 없음')+'</small></span></label></li>','이월할 일이 없습니다.')+
+        '<small>'+esc(shownDay(row.dueOn)||'마감일 없음')+'</small></span></label></li>','이월할 일이 없습니다.')+
       (unfinished.length&&canCarry?'<label>옮길 날짜<input name="target" type="date" value="'+earliest+'" min="'+earliest+'" max="'+dates.nextEnd+'" required></label>'+
         '<div><button class="btn primary" type="submit">선택한 일 다음 주로 넘기기</button></div>':'')+'</form></section>';
     const repeats='<section class="workbench-repeat"><h3>반복 업무</h3><p class="workbench-muted">프로젝트에 새 할 일을 생성합니다. 매월 같은 날짜가 없으면 그 달의 마지막 날에 생성합니다.</p>'+
       listReview(rules,row=>'<li><div><strong>'+esc(row.title)+'</strong><small>'+repeatLabels[row.frequency]+' · '+
-        esc(row.active?'다음 '+row.nextOn:'일시정지')+'</small></div>'+action(row.active?'일시정지':'다시 시작','repeat-state',row.id)+'</li>','등록한 반복 업무가 없습니다.')+
+        esc(row.active?'다음 '+shownDay(row.nextOn):'일시정지')+'</small></div>'+action(row.active?'일시정지':'다시 시작','repeat-state',row.id)+'</li>','등록한 반복 업무가 없습니다.')+
       '<details><summary>반복 업무 추가</summary><form class="personal-form" data-form="repeat-create">'+
       '<label>할 일 이름<input name="title" maxlength="160" required></label><div class="workbench-time">'+
       '<label>주기<select name="frequency"><option value="daily">매일</option><option value="weekly" selected>매주</option><option value="monthly">매월</option></select></label>'+
@@ -513,7 +515,7 @@
     const n=value=>esc(new Intl.NumberFormat('ko-KR').format(value));
     const channel=metrics?.channel?.[0],site=metrics?.site?.[0];
     const performance=metrics?'<section class="workbench-week-tools"><h3>콘텐츠 · 웹사이트 성과</h3><p class="workbench-muted">'+
-      esc(metrics.period.start+' ~ '+metrics.period.end)+'</p>'+
+      esc(shownDay(metrics.period.start)+' – '+shownDay(metrics.period.end))+'</p>'+
       (channel?'<p>YouTube 조회 '+n(channel.views)+'회 · 시청 '+n(channel.minutes)+'분</p>':'')+
       (site?'<p>GA4 세션 '+n(site.sessions)+'회 · 사용자 '+n(site.users)+'명</p>':'')+'</section>':'';
     return header+counts+tools+'<div class="workbench-body workbench-week-details workbench-week-flow">'+weeklySchedules(weeklyData)+weeklyRecords(weeklyData)+'</div>'+
@@ -599,7 +601,11 @@
           if(planPanel&&!signal.aborted&&owner===account&&owner===window.NuriPersonalAccount&&weeklyProject===context.project&&weeklyStart===context.start)keepPlanImport(planPanel,submitted);
         };
       }
-      await loadWeekly(input.action==='repeat-create'&&!result.created?'같은 반복 설정이 이미 있습니다.':message,restore);
+      if(input.action==='repeat-create'&&!result.created){
+        message=weeklyData?.rules?.find(rule=>rule.id===result.id)?.active===false?
+          '같은 반복 설정이 일시정지되어 있습니다. 아래 반복 업무에서 ‘다시 시작’을 눌러 주세요.':'같은 반복 설정이 이미 있습니다.';
+      }
+      await loadWeekly(message,restore);
       if(input.action==='carry'||input.action==='import-plan')window.dispatchEvent(new Event('personal-automation-changed'));
     }catch(error){
       if(!signal.aborted){
