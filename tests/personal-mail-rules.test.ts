@@ -454,3 +454,59 @@ test('일정 승인은 DB 연결을 놓고 Google을 부르며, 겹친 승인·�
   assert.deepEqual(links.map(row => row.itemId).sort(), items.sort());
   assert.equal((await w.approvals(who))[0].itemId, links[0].itemId);
 }));
+
+test('잘리는 자리에 이모지가 걸린 메일도 저장되고, 뒤에 온 메일까지 처리한다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  w.boxes[1].push(
+    {id: 'title', at: base, subject: '가'.repeat(119) + '📅 회의', snippet: `${day(30)} 10:00`},
+    {id: 'review', at: base + 1, subject: '나'.repeat(149) + '📅 회의', from: '다'.repeat(198) + '📅 <pm@partner.invalid>', snippet: '시간은 다시 알려 드립니다'},
+    {id: 'after', at: base + 2, subject: '다음 회의', snippet: `${day(31)} 10:00`});
+  const run = await runPersonalMailRules();
+  assert.deepEqual([run.created, run.review, run.failed, run.pending], [2, 1, 0, 0]);
+  assert.deepEqual([...google.events.values()].map(event => event.summary), ['가'.repeat(119), '다음 회의']);
+  assert.equal(Date.parse((await w.rule(who)).watermark), base + 2);
+}));
+
+test('캘린더 토큰을 동시에 갱신해도 같은 연결이면 승인이 거절되지 않는다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  const ids: string[] = [];
+  for (const n of [1, 2]) {
+    const id = '3d8af025-86e5-4ef0-8fc5-075f6a37040' + n;
+    await w.db.query("INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2)", [who.id + ':' + id,
+      JSON.stringify({ownerId: who.id, kind: 'task', title: '할 일 ' + n, detail: '', dueOn: null, dueTime: null, done: false, version: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()})]);
+    ids.push((await w.propose(who, id, day(1))).body.proposal.id);
+  }
+  await w.setCalendar(who, w.calendarToken(Date.now() - 1));
+  google.delay = 40;
+  const results = await Promise.all(ids.map(id => w.approve(who, id)));
+  assert.deepEqual(results.map(row => [row.status, row.body.state]), [[200, 'registered'], [200, 'registered']]);
+  // 갱신하는 동안 다른 계정으로 다시 연결했으면 예전 토큰을 쓰지 않는다.
+  await w.setCalendar(who, w.calendarToken(Date.now() - 1));
+  const moving = w.propose(who, '3d8af025-86e5-4ef0-8fc5-075f6a370401', day(2));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await w.setCalendar(who, w.calendarToken(undefined, 'conn-2'));
+  assert.equal((await moving).status, 409);
+}));
+
+test('Google 앱을 다시 저장해 못 쓰게 된 받은편지함 계정은 재연결 필요로 표시한다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  w.boxes[1].push({id: 'm1', at: base, subject: '회의', snippet: `${day(30)} 10:00`});
+  await w.db.query("UPDATE nh_documents SET data=jsonb_set(data,'{app}',to_jsonb($2::text)) WHERE kind='personal-connectors' AND id=$1",
+    [who.id + ':calendar', seal(JSON.stringify({clientId: 'other.apps.googleusercontent.com', clientSecret: 'fixture'}))]);
+  assert.equal((await runPersonalMailRules()).failed, 1);
+  assert.equal(google.reads.length, 0);
+  assert.equal((await w.inbox(who)).accounts[0].status, 'expired');
+  assert.equal((await runPersonalMailRules()).failed, 0, '다시 연결할 때까지 매번 실패로 세지 않는다');
+}));
+
+test('확인이 필요한 일정 등록은 새 등록이 많아도 목록 앞에 남는다', () => world(async w => {
+  const who = await w.add(1), {google} = w;
+  google.post = 'created-lost';
+  w.boxes[1].push({id: 'm0', at: base, subject: '확인할 회의', snippet: `${day(60)} 10:00`});
+  await runPersonalMailRules();
+  google.get = 'ok'; google.post = 'ok';
+  for (let i = 0; i < 22; i++) w.boxes[1].push({id: 'n' + i, at: base + 1 + i, subject: '새 회의 ' + i, snippet: `${day(30 + i)} 10:00`});
+  await runPersonalMailRules();
+  const list = await w.approvals(who);
+  assert.deepEqual([list[0].title, list[0].state], ['확인할 회의', 'uncertain']);
+}));

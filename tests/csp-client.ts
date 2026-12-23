@@ -91,7 +91,9 @@ async function main(){
         const context=await browser.newContext({serviceWorkers:'block'}),violations:string[]=[],opened:string[]=[];
         await context.exposeFunction('reportViolation',(text:string)=>{violations.push(text);});
         await context.addInitScript(()=>document.addEventListener('securitypolicyviolation',event=>{void (window as unknown as {reportViolation(text:string):void}).reportViolation([event.disposition,location.pathname,event.effectiveDirective,event.blockedURI].join(' '));}));
-        const watch=(page:Page)=>{page.on('console',message=>{const text=message.text();if(/content.security.policy/i.test(text)&&!/report-uri|report-to/i.test(text))violations.push(text);});page.on('pageerror',error=>violations.push('pageerror '+page.url()+' '+error.message));};
+        const watch=(page:Page)=>{page.on('console',message=>{const text=message.text();if(/content.security.policy/i.test(text)&&!/report-uri|report-to/i.test(text))violations.push(text);});page.on('pageerror',error=>{
+          // WebKit reports a Next.js prefetch that the next navigation cancelled as an access control error. A real CSP block still arrives as a securitypolicyviolation event.
+          if(!/[?&]_rsc=\S* due to access control checks\.$/.test(error.message))violations.push('pageerror '+page.url()+' '+error.message);});};
         const page=await context.newPage();watch(page);
         await page.route(url=>url.origin!==origin&&url.protocol.startsWith('http'),route=>{
           const {hostname}=new URL(route.request().url());

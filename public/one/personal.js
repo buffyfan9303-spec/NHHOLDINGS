@@ -671,6 +671,7 @@
     // 홈을 떠나면 진행 중인 '최근 만든 결과' 조회를 끊는다(늦은 응답이 숨은 홈 카드를 고치지 않도록).
     if(view!=='home'){homeCreateRead?.abort();homeCreateRead=null;}
     el('personal-title').textContent = names[view];
+    if(location.pathname==='/personal')document.title = names[view]+' | NURI ONE';
     const guide = view==='website-guide';
     const inGuide = guideViews.has(view);
     const active = inGuide ? 'getting-started' : guide ? 'sites' : view;

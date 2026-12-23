@@ -47,7 +47,7 @@
 
 .personal-file-setup summary {
   width: fit-content;
-  min-height: 42px;
+  min-height: 44px;
   align-content: center;
   cursor: pointer;
   font-weight: 650;
@@ -76,7 +76,7 @@
   flex: 1 1 14rem;
   min-width: 0;
   max-width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   font: inherit;
   color: inherit;
 }

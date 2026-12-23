@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {promises as dns} from 'node:dns';
 import {failure,MarketError,safeError} from '../src/lib/security';
+import {pool} from '../src/server/postgres.cjs';
+import {publicURL} from '../src/server/dashboard.cjs';
 
 test('failure() logs a redacted cause and a request reference without changing the response body',async t=>{
   const lines:string[]=[];
@@ -26,4 +29,26 @@ test('safeError keeps only safe names, codes and short messages; known errors ar
   const spy=t.mock.method(console,'error',()=>{});
   assert.equal(failure(new MarketError('확인해주세요.')).status,400);
   assert.equal(spy.mock.callCount(),0);
+});
+
+test('a dropped idle database connection is logged and does not crash the process',t=>{
+ const g=globalThis as typeof globalThis&{nhPool?:{emit(name:string,error:Error):boolean}},previous=g.nhPool,url=process.env.DATABASE_URL;
+ const lines:string[]=[];t.mock.method(console,'error',(...args:unknown[])=>{lines.push(args.join(' '));});
+ try{
+  g.nhPool=undefined;process.env.DATABASE_URL='postgres://user:hidden-word@db.invalid/x';
+  pool();
+  assert.doesNotThrow(()=>g.nhPool!.emit('error',Object.assign(new Error('terminating connection'),{code:'57P01'})));
+  assert.match(lines.join(),/57P01/);assert.doesNotMatch(lines.join(),/hidden-word/);
+ }finally{g.nhPool=previous;if(url===undefined)delete process.env.DATABASE_URL;else process.env.DATABASE_URL=url;}
+});
+
+test('publicURL refuses every non-public address a name can resolve to',async()=>{
+ const previous=dns.lookup;
+ try{
+  for(const [address,open] of [['203.0.113.9',true],['100.63.0.1',true],['2606:4700::1',true],['100.64.0.1',false],['100.127.9.9',false],['198.18.0.1',false],['198.19.0.1',false],['224.0.0.1',false],['255.255.255.255',false],['10.1.2.3',false],['febf::1',false],['ff02::1',false],['::1',false]] as const){
+   dns.lookup=(async()=>[{address,family:address.includes(':')?6:4}]) as unknown as typeof dns.lookup;
+   const result=publicURL('https://site.example.invalid/').then(()=>true,()=>false);
+   assert.equal(await result,open,address);
+  }
+ }finally{dns.lookup=previous;}
 });

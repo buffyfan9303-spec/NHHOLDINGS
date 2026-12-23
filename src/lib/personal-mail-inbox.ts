@@ -4,7 +4,7 @@ import {pool} from '@/server/postgres.cjs';
 import {accessStatus, canUsePersonalWorkspace, identity} from './auth';
 import {canRunPersonalAutomation} from './personal-automation-access';
 import {calendarConnectionStatus, googleConnectorApp, oauthSession, holdMailRuleRetry, registerMailRuleEvent, relatedMailEvent, retryMailRuleEvents} from './personal-connectors';
-import {evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
+import {clip, evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
   type AccountPage, type CalendarRule, type InboxMessage, type MailAccount} from './personal-mail-accounts';
 import {hash, MarketError, marketOrigin, seal, unseal} from './security';
 
@@ -45,7 +45,7 @@ const docId = (owner: string) => owner + ':accounts';
 const flowId = (owner: string) => owner + ':flow';
 const scope = "workspace='live' AND kind=$1 AND id=$2 AND data->>'ownerId'=$3";
 const enc = encodeURIComponent;
-const plain = (value: unknown, max: number) => String(value ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max);
+const plain = (value: unknown, max: number) => clip(String(value ?? '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim(), max);
 const entities: Record<string, string> = {amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' '};
 // snippet은 Gmail이 HTML 이스케이프한 짧은 미리보기다. 몇 개 엔티티만 글자로 되돌리고 그대로 문자열로 내보낸다(화면은 텍스트로만 렌더).
 const snippetText = (value: unknown) => plain(String(value ?? '').replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name) => entities[name]), 300);
@@ -221,7 +221,8 @@ async function accountToken(owner: string, accountId: string, configured: Awaite
   const sealed = registry.secrets?.[accountId];
   if (!sealed || !configured) throw new GmailFailure('expired');
   const token = JSON.parse(unseal(sealed)) as Token;
-  if (token.appHash !== configured.appHash) throw new GmailFailure('expired');
+  // 토큰을 받은 Google 앱이 바뀌면 다시 연결해야만 풀린다. 표시하지 않으면 규칙이 화면에 드러나지 않은 채 계속 실패한다.
+  if (token.appHash !== configured.appHash) {await markExpired(owner, accountId, sealed); throw new GmailFailure('expired');}
   if (token.expiresAt > Date.now() + 60_000) return token.accessToken;
   let fresh: Token;
   try {
@@ -469,8 +470,8 @@ async function applyRule(owner: string, account: MailAccount, rule: CalendarRule
   const label = 'Gmail 자동 등록 · ' + maskEmail(account.email);
   const mail = {accountId: account.id, messageId: message.id, ...(message.threadId ? {threadId: message.threadId} : {}), from: message.from, subject: message.subject};
   const review = async (reason: string, existing?: Record<string, unknown>) => {
-    if (await recordReview(owner, 'mail-rule:' + account.id + ':' + message.id, {accountId: account.id, messageId: message.id, subject: message.subject.slice(0, 150),
-      from: message.from.slice(0, 200), date: message.date, reason, ...(existing ? {existing} : {})})) totals.review++;
+    if (await recordReview(owner, 'mail-rule:' + account.id + ':' + message.id, {accountId: account.id, messageId: message.id, subject: clip(message.subject, 150),
+      from: clip(message.from, 200), date: message.date, reason, ...(existing ? {existing} : {})})) totals.review++;
   };
   // 이미 확인 목록에 있는 메일은 겹쳐 읽어도 다시 판정하지 않는다. 사용자가 확인할 일정을 나중에 자동으로 만들지 않기 위해서다.
   const reviewed = await pool().query('SELECT 1 FROM nh_documents WHERE ' + scope, [reviewKind, owner + ':' + ('mail-rule:' + account.id + ':' + message.id).slice(0, 64), owner]);

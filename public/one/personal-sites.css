@@ -21,6 +21,7 @@
 .personal-site-guide-steps summary:hover {color:var(--teal)}
 .personal-site-guide-steps p {margin:4px 0 9px}
 .personal-site-guide-links {display:flex;gap:8px 16px;flex-wrap:wrap}
+.personal-site-guide-links a {min-width:44px;justify-content:center}
 .personal-site-guide-steps a {display:inline-flex;align-items:center;min-height:44px}
 .personal-site-note {white-space:pre-wrap;overflow-wrap:anywhere}
 .personal-site-fields {display:grid;grid-template-columns:1fr 1fr;gap:10px}

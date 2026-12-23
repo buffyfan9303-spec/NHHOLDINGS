@@ -7,6 +7,8 @@ export async function POST(req:NextRequest){try{
  requireOrigin(req);const input=await body(req);let email=textValue(input.email,'아이디 또는 이메일',254).toLowerCase();textValue(input.password,'비밀번호',200);const password=input.password as string;
  if(!['login','signup'].includes(String(input.action)))throw new MarketError('로그인 요청을 확인해주세요.');
  if(input.action==='signup'&&password.length<12)throw new MarketError('가입 비밀번호는 12자 이상 입력해주세요.');
+ // Every sign-up reaches the auth server from our own address, so one caller could otherwise use up its limits for everyone.
+ if(input.action==='signup')await sharedLimit('auth-signup:'+clientSource(req),10);
  const portal=input.portal??'market';if(portal!=='one'&&portal!=='market')throw new MarketError('로그인 경로를 확인해주세요.');
  const invalidLogin='아이디·이메일·비밀번호 또는 이메일 인증을 확인해주세요.';let alias:{userId:string;email:string}|undefined;
  if(input.action==='login'){

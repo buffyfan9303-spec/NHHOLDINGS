@@ -122,12 +122,13 @@ export async function changePersonalAIProvider(actor: string, input: Json) {
   return listPersonalAIProviders(actor);
 }
 
+export const maxMessageBytes = 100_000;
 function checkedMessages(messages: readonly PersonalAIMessage[]) {
   if (!Array.isArray(messages) || messages.length > 80 ||
       !messages.every(message => message && ['system','user','assistant'].includes(message.role) &&
         typeof message.content === 'string' && !!message.content.trim()) ||
       !messages.some(message => message.role === 'user') ||
-      messages.reduce((sum, message) => sum + Buffer.byteLength(message.content, 'utf8'), 0) > 100_000) {
+      messages.reduce((sum, message) => sum + Buffer.byteLength(message.content, 'utf8'), 0) > maxMessageBytes) {
     throw new MarketError('AI에 전달할 메시지와 길이를 확인해 주세요.');
   }
   return {

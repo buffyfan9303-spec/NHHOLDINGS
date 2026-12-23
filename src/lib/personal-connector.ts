@@ -24,7 +24,12 @@ const digest=(value:string)=>createHash('sha256').update(value).digest('base64ur
 const nonce=()=>randomBytes(32).toString('base64url');
 type Client={redirect:string; provider:'chatgpt'|'claude'|'gemini'};
 type Grant={client:Client; clientId:string; challenge:string; state:string; scopes:string[]};
-type Flow={ownerId:string; provider:Client['provider']; email:string; updatedAt:string; tokenHash?:string; expires?:number; refreshHash?:string; refreshUntil?:number; scopes?:string[]; pending?:{hash:string; challenge:string; clientHash:string; expires:number; scopes?:string[]}};
+type Flow={ownerId:string; provider:Client['provider']; email:string; updatedAt:string; tokenHash?:string; expires?:number; refreshHash?:string; refreshUntil?:number; scopes?:string[]; family?:string; rotated?:{hash:string;at:number}; pending?:{hash:string; challenge:string; clientHash:string; expires:number; scopes?:string[]}};
+// 갱신 토큰의 뒤쪽 21자는 그 연결(family)이 발급했다는 표시다. 옛 토큰을 모두 저장하지 않고도 재사용과 위조를 구분한다.
+const mark=(family:string,seed:string)=>digest(family+'.'+seed).slice(0,21);
+const issuedBy=(family:string,token:string)=>{const value=token.slice(-43);return equal(value.slice(22),mark(family,value.slice(0,22)));};
+// 응답을 잃은 재시도나 동시 요청은 방금 교체한 토큰을 다시 보낼 수 있다. 이 시간 안에는 거절만 하고 연결은 끊지 않는다.
+const reuseGrace=300_000;
 const invalid=()=>new MarketError('연결 요청을 확인해 주세요.',400);
 const invalidGrant=()=>new MarketError('연결 승인이 만료되었습니다.',400);
 export const issuer=()=>marketOrigin();
@@ -80,7 +85,8 @@ export function readGrant(form:URLSearchParams):Grant {
     !/^[A-Za-z0-9_-]{43}$/.test(challenge)||!state||state.length>600||
     !validScope(form.get('scope'))||(form.has('resource')&&form.get('resource')!==resource()))throw invalid();
   const requested=form.get('scope');
-  const scopes=requested?supportedScopes.filter(scope=>requested.split(/\s+/).includes(scope)):supportedScopes;
+  // 권한을 적지 않으면 기본 권한만 준다. SNS 조회는 도구를 쓸 때 403 안내로 따로 요청받는다.
+  const scopes=requested?supportedScopes.filter(scope=>requested.split(/\s+/).includes(scope)):priorScopes;
   return {client,clientId,challenge,state,scopes};
 }
 
@@ -120,13 +126,14 @@ export async function authorizeConnector(user:{id:string;email:string},ticket:st
   return target;
 }
 
-function tokenPair(owner:string,provider:string,refreshUntil:number,scopes:string[]) {
+function tokenPair(owner:string,provider:string,refreshUntil:number,scopes:string[],family=nonce()) {
   const access=['nuri_access',owner,provider,nonce()].join('.');
-  const refresh=['nuri_refresh',owner,provider,nonce()].join('.');
+  const seed=randomBytes(16).toString('base64url');
+  const refresh=['nuri_refresh',owner,provider,seed+mark(family,seed)].join('.');
   const now=Date.now();
   return {
     public:{access_token:access,refresh_token:refresh,token_type:'Bearer',expires_in:expiresIn,scope:scopes.join(' ')},
-    store:{tokenHash:hash(access),expires:now+expiresIn*1000,refreshHash:hash(refresh),refreshUntil,scopes,updatedAt:new Date(now).toISOString()},
+    store:{tokenHash:hash(access),expires:now+expiresIn*1000,refreshHash:hash(refresh),refreshUntil,scopes,family,updatedAt:new Date(now).toISOString()},
   };
 }
 
@@ -137,14 +144,21 @@ async function refreshConnector(form:URLSearchParams) {
   if(!clientId||clientId.length>1400)throw invalidGrant();
   const {rows}=await pool().query<{data:Flow & {clientHash?:string}}>('SELECT data FROM nh_documents WHERE '+credentials,[key.key,key.owner]);
   const saved=rows[0]?.data, refreshHash=hash(refresh!);
+  if(saved?.family&&saved.refreshHash&&!equal(saved.refreshHash,refreshHash)&&issuedBy(saved.family,refresh!)&&
+    !(saved.rotated?.hash===refreshHash&&Date.now()-saved.rotated.at<reuseGrace)){
+    // 이미 교체한 토큰을 누군가 다시 썼다. 어느 쪽이 본인인지 알 수 없으므로 이 연결의 토큰을 모두 폐기하고 다시 승인받는다.
+    await pool().query("UPDATE nh_documents SET data=data-ARRAY['tokenHash','expires','refreshHash','refreshUntil','clientHash','family','rotated'],updated=clock_timestamp() WHERE "+credentials+
+      " AND data->>'family'=$3",[key.key,key.owner,saved.family]);
+    throw invalidGrant();
+  }
   if(!saved?.refreshHash||!saved.refreshUntil||saved.refreshUntil<Date.now()||!equal(saved.refreshHash,refreshHash)||
     !saved.clientHash||!equal(saved.clientHash,hash(clientId))||!await canRunPersonalAutomation(key.owner,saved.email))throw invalidGrant();
   const granted=saved.scopes??priorScopes;
   const requested=form.get('scope')?.split(/\s+/);
   if(requested?.some(scope=>!granted.includes(scope)))throw invalidGrant();
-  const tokens=tokenPair(key.owner,key.provider,saved.refreshUntil,requested?granted.filter(scope=>requested.includes(scope)):granted);
+  const tokens=tokenPair(key.owner,key.provider,saved.refreshUntil,requested?granted.filter(scope=>requested.includes(scope)):granted,saved.family);
   const result=await pool().query("UPDATE nh_documents SET data=data||$3::jsonb,updated=clock_timestamp() WHERE "+credentials+
-    " AND data->>'refreshHash'=$4 RETURNING id",[key.key,key.owner,JSON.stringify(tokens.store),refreshHash]);
+    " AND data->>'refreshHash'=$4 RETURNING id",[key.key,key.owner,JSON.stringify({...tokens.store,rotated:{hash:refreshHash,at:Date.now()}}),refreshHash]);
   if(!result.rowCount)throw invalidGrant();
   return tokens.public;
 }

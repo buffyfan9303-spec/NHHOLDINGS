@@ -259,7 +259,9 @@ export async function runPersonalRecurringTasks(now=new Date(),allowed=canRunPer
           [candidate.data.ownerId,candidate.id]);
         const rule=found.rows[0]?.data;
         if(!rule?.active||rule.nextOn!==candidate.data.nextOn||rule.projectId!==candidate.data.projectId||rule.nextOn>day)return 0;
-        const dueOn=rule.nextOn;
+        // After an outage or a suspension only the latest missed date becomes a task; older ones are skipped for good.
+        let dueOn=rule.nextOn;
+        for(let next=dueOn;next<=day;next=nextOccurrence(rule.startOn,rule.frequency,addPlanningDays(next,1)))dueOn=next;
         const stamp=now.toISOString();
         const insert=await client.query(
           "INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING RETURNING id",

@@ -140,8 +140,9 @@ test('workbench routes and OAuth enforce two authorized account boundaries and r
     const params=new URLSearchParams({client_id:client,redirect_uri:redirect,code_challenge:challenge,code_challenge_method:'S256',response_type:'code',state:'provider-request',resource:origin+'/api/one/mcp',scope:'nuri.workbench offline_access'});
     const exchange=(code:string,code_verifier=verifier)=>new URLSearchParams({client_id:client,redirect_uri:redirect,grant_type:'authorization_code',code,code_verifier,resource:origin+'/api/one/mcp'});
     assert.equal((await connect(req(url+'authorize?'+params,'pending'),step('authorize'))).status,403);
-    async function connectAccount(who:'first'|'second'){
+    async function connectAccount(who:'first'|'second',scoped=true){
       const request=new URLSearchParams(params);
+      if(!scoped)request.delete('scope');
       if(who==='second')request.set('scope','nuri.workbench offline_access nuri.social.read');
       const view=await connect(req(url+'authorize?'+request,who),step('authorize'));
       assert.equal(view.status,200);
@@ -327,18 +328,66 @@ test('workbench routes and OAuth enforce two authorized account boundaries and r
       .filter((row:{title:string})=>row.title===rule.title);
     assert.deepEqual(recurring.map((row:{dueOn:string})=>row.dueOn).sort(),[dateNow,addPlanningDays(dateNow,7)]);
     assert.equal(recurring.every((row:{projectId:string})=>row.projectId===project.id),true);
+    // Three weeks of missed runs leave one task, for the latest date, and the rule continues from there.
+    const late=new Date(+start+30*86400_000);
+    assert.deepEqual(await runPersonalRecurringTasks(late),{checked:1,generated:1,failed:0});
+    assert.equal((await runPersonalRecurringTasks(late)).generated,0);
+    assert.equal((await getState()).rules[0].nextOn,addPlanningDays(dateNow,35));
+    assert.deepEqual((await (await personal(req('/api/personal','first'))).json()).items
+      .filter((row:{title:string})=>row.title===rule.title).map((row:{dueOn:string})=>row.dueOn).sort(),
+      [dateNow,addPlanningDays(dateNow,7),addPlanningDays(dateNow,28)]);
     const refreshRequest=new URLSearchParams({grant_type:'refresh_token',client_id:client,refresh_token:a.refresh,resource:origin+'/api/one/mcp'});
     const escalated=new URLSearchParams(refreshRequest);
     escalated.set('scope','nuri.workbench offline_access nuri.social.read');
     assert.equal((await connectPost(req(url+'token',undefined,escalated),step('token'))).status,400);
     const refreshed=await connectPost(req(url+'token',undefined,refreshRequest),step('token'));
     assert.equal(refreshed.status,200);
-    const newAccess=(await refreshed.json()).access_token as string;
+    const {access_token:newAccess,refresh_token:newRefresh}=await refreshed.json() as {access_token:string;refresh_token:string};
     assert.equal((await connectPost(req(url+'token',undefined,refreshRequest),step('token'))).status,400);
     assert.equal((await rpc(a.access,'list_projects')).status,401);
     assert.equal((await rpc(newAccess,'list_projects')).status,200);
+    // 교체된 갱신 토큰이 다시 오면 연결을 폐기한다. 방금 교체한 토큰의 재시도·동시 요청과 위조 토큰으로는 끊기지 않는다.
+    const refreshWith=async(token:string)=>{
+      const form=new URLSearchParams(refreshRequest);
+      form.set('refresh_token',token);
+      const response=await connectPost(req(url+'token',undefined,form),step('token'));
+      return {status:response.status,body:await response.json() as {access_token:string;refresh_token:string;scope:string}};
+    };
+    const alive=async(token:string)=>(await rpc(token,'list_projects')).status===200;
+    const race=await Promise.all([refreshWith(newRefresh),refreshWith(newRefresh)]);
+    assert.deepEqual(race.map(row=>row.status).sort(),[200,400]);
+    const third=race.find(row=>row.status===200)!.body;
+    assert.equal((await refreshWith(newRefresh)).status,400);
+    assert.equal(await alive(third.access_token),true,'방금 교체한 토큰의 재시도로는 끊지 않는다');
+    await query("UPDATE nh_documents SET data=jsonb_set(data,'{rotated,at}','1'::jsonb) WHERE kind='personal-connector' AND id=$1",[first.id+':chatgpt']);
+    assert.equal((await refreshWith(newRefresh.slice(0,-43)+'x'.repeat(43))).status,400);
+    assert.equal(await alive(third.access_token),true,'누리원이 발급하지 않은 토큰으로는 끊지 않는다');
+    assert.equal((await refreshWith(newRefresh)).status,400);
+    assert.equal(await alive(third.access_token),false);
+    assert.equal((await refreshWith(third.refresh_token)).status,400);
+    assert.deepEqual((await snapshot('first')).connections,[]);
+    // 권한을 적지 않은 연결은 기본 권한만 받는다. 이전 연결의 토큰은 새 연결에 영향을 주지 않는다.
+    const plain=await connectAccount('first',false);
+    assert.equal((await rpc(plain.access,'list_connected_social')).status,403);
+    assert.equal((await refreshWith(newRefresh)).status,400);
+    assert.equal(await alive(plain.access),true);
+    const kept=await refreshWith(plain.refresh);
+    assert.equal(kept.body.scope,'nuri.workbench offline_access');
+    // 두 번 넘게 지난 토큰은 유예 없이 폐기한다.
+    const latest=await refreshWith(kept.body.refresh_token);
+    assert.equal(await alive(latest.body.access_token),true);
+    assert.equal((await refreshWith(plain.refresh)).status,400);
+    assert.equal(await alive(latest.body.access_token),false);
+    // 이 기능 이전에 만든 연결은 그대로 갱신되고, 그때부터 재사용을 알아본다.
+    const legacy=await connectAccount('first');
+    await query("UPDATE nh_documents SET data=data-'family'-'rotated' WHERE kind='personal-connector' AND id=$1",[first.id+':chatgpt']);
+    const upgraded=await refreshWith(legacy.refresh);
+    assert.equal(upgraded.status,200);
+    assert.equal((await refreshWith(legacy.refresh)).status,400);
+    assert.equal(await alive(upgraded.body.access_token),true);
+    const disconnected=upgraded.body.access_token;
     await post('first',{action:'disconnect',provider:'chatgpt'});
-    assert.equal((await rpc(newAccess,'list_projects')).status,401);
+    assert.equal(await alive(disconnected),false);
     assert.equal((await rpc(b.access,'list_projects')).status,200);
     await query("UPDATE nh_documents SET data=jsonb_set(data,'{status}','\"revoked\"') WHERE kind='access' AND id=$1",[second.id]);
     assert.equal((await rpc(b.access,'list_projects')).status,401);

@@ -39,6 +39,16 @@ test('product thumbnails use a letter from the product name, not a size or numbe
   assert.deepEqual(letters,Object.values(names));
 });
 
+test('a new shop has no filter that shows nothing, and an existing shop keeps its categories', () => {
+  const shop = draftContent('shop','잼') as ShopContent,used = shop.categories;
+  const withEmpty = {...shop,categories:[...used,'빈 분류']};
+  const made = validateContent('shop',withEmpty);
+  assert.deepEqual(made.problems,[]);
+  assert.deepEqual((made.content as ShopContent).categories,used);
+  assert.match(made.fixes.join(),/빈 분류/);
+  assert.deepEqual((validateContent('shop',withEmpty,shop).content as ShopContent).categories,withEmpty.categories);
+});
+
 test('prompts keep given facts, avoid discontinued tools and ask for minimal edits', () => {
   for (const k of kinds) {
     const [system,user] = createMessages(k,'달빛잼, 12월 20일');
