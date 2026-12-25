@@ -212,7 +212,7 @@
         <strong>${escape(provider.name||providerNames[provider.id])}</strong>
         <p>${catalog?(provider.configured?'계정 연결 가능':'앱 준비 필요'):accounts.length+'개 계정'}</p>
         ${accounts.length?`<ul class="auto-account-list">${accounts.map(account=>`<li>
-          <div><b>${escape(account.label)}</b><small>${escape(account.username||'')}${account.ready?account.paused?' · 게시 일시정지':'':' · 다시 연결 필요'}</small></div>
+          <div><b>${escape(account.label)}</b><small>${escape(account.username||'')}${account.username&&(account.paused||!account.ready)?' · ':''}${account.ready?account.paused?'게시 일시정지':'':'다시 연결 필요'}</small></div>
           <div class="auto-actions">
             ${provider.configured?connectionAction(view,provider.id,'다시 연결','reconnect',account.id):''}
             ${account.ready?actionButton(account.paused?'게시 재개':'게시 일시정지','pause',account.id):''}

@@ -82,7 +82,7 @@
 }
 
 .personal-file-controls input::file-selector-button {
-  min-height: 40px;
+  min-height: 44px;
   margin-inline-end: 8px;
   padding: 6px 10px;
   border: 1px solid var(--line, #8c959f66);
@@ -145,7 +145,7 @@
 }
 .personal-drive-filter {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-block:14px}
 .personal-drive-filter label {font-size:.86rem;color:var(--muted)}
-.personal-drive-filter :is(input,select) {min-width:0;max-width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;color:var(--ink);background:var(--inset)}
+.personal-drive-filter :is(input,select) {min-width:0;max-width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;color:var(--ink);background:var(--inset)}
 .personal-drive-filter select {
   appearance:none;padding-inline-end:36px;
   background-image:linear-gradient(45deg,transparent 42%,var(--muted) 43% 59%,transparent 60%),
@@ -182,3 +182,6 @@
 @media (forced-colors:active) {
   .personal-file-setup summary:active {opacity:1}
 }
+/* 새로고침만 있을 때는 다른 화면처럼 제목 오른쪽에 둔다. */
+@media(max-width:480px){.personal-file-heading:has([data-files-connect][hidden]):has([data-files-canonical][hidden]){flex-wrap:nowrap}.personal-file-heading:has([data-files-connect][hidden]):has([data-files-canonical][hidden])>div:first-child{flex:1 1 0}.personal-file-heading:has([data-files-connect][hidden]):has([data-files-canonical][hidden])>.personal-file-actions{width:auto;flex:none}.personal-file-heading:has([data-files-connect][hidden]):has([data-files-canonical][hidden]) .btn{flex:none}}
+@media(max-width:350px){.personal-drive-filter select{flex-basis:100%}}

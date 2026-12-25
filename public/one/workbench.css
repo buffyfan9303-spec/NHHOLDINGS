@@ -1,12 +1,12 @@
 .workbench-nav{display:flex;flex-wrap:wrap;gap:4px 1rem;padding-block-end:8px;border-bottom:1px solid var(--line,#a3a9a4);margin-block:.3rem .85rem}
-.workbench-nav button{min-height:44px;min-width:44px;padding:0 .1rem;background:none;color:inherit;font:inherit;border:0;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
+.workbench-nav button{min-height:44px;min-width:44px;padding:0;background:none;color:inherit;font:inherit;border:0;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
 .workbench-nav button[data-action="refresh"]{margin-inline-start:auto;font-size:.82rem;padding-inline:10px}
 .workbench-nav button[aria-current="page"]{border-bottom-color:var(--teal,#409b80);font-weight:700}
 .workbench-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(1rem,3vw,2.25rem)}
 #workbench :is(h2,h3){margin-block:.35rem .55rem;font-size:1.1rem;line-height:1.4;word-break:keep-all;overflow-wrap:anywhere}
 #workbench p,#workbench strong{white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all;line-height:1.55}
 .workbench-muted,#workbench small{font-size:.875rem;color:var(--muted,inherit)}
-.workbench-narrow{max-width:39rem}
+.workbench-narrow:not(:has(>.workbench-activity)){max-width:39rem}
 .workbench-body.workbench-body-single{grid-template-columns:minmax(0,1fr);max-width:39rem}
 .workbench-starter-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-inline-size:27rem;gap:8px}
 #workbench .workbench-starter-options button[aria-pressed="true"]{background:var(--teal-soft);border-color:var(--teal);font-weight:700}
@@ -128,7 +128,9 @@
 
 #personal-resume[hidden]{display:none}
 #personal-resume a{display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere;word-break:keep-all}
-#personal-resume .workbench-list li{padding:.15rem 0 .35rem}
+#personal-resume .workbench-list{margin:0}
+#personal-resume .workbench-list li{padding:0;gap:0}
+#personal-resume .workbench-list small{margin-block:-8px 8px}
 #personal-resume small,.workbench-activity small{color:var(--muted,inherit);overflow-wrap:anywhere}
 #workbench .workbench-narrow+.workbench-body{margin-top:1.5rem}
 #workbench .workbench-narrow+.workbench-narrow{margin-top:1rem}

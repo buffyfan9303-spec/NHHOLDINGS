@@ -17,6 +17,7 @@
 .create-form {display:grid;gap:var(--c4);padding:var(--c4);border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}
 .create-form[aria-busy="true"] {opacity:.86}
 .create-kinds {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:var(--c2);margin:0;padding:0;border:0;min-width:0}
+@media (min-width:1100px) {.create-kinds {grid-template-columns:repeat(2,minmax(0,1fr))} .create-kind:nth-of-type(odd):last-of-type {grid-column:1 / -1}}
 .create-kinds legend {padding:0 0 var(--c2);font-weight:650}
 .create-kind {position:relative;display:flex;gap:var(--c3);align-items:center;min-height:64px;padding:var(--c3);border:1px solid var(--line);border-radius:10px;background:var(--inset);cursor:pointer;transition:border-color .16s,background-color .16s,transform .16s}
 .create-kind:hover {border-color:var(--teal)}
@@ -84,8 +85,8 @@
 .create-checks li[data-warn] {border-color:var(--amber,var(--danger));color:var(--ink)}
 .create-checks li[data-warn]::before {content:'! ';color:var(--amber,var(--danger));font-weight:700}
 .create-checks li[data-skipped]::before {content:'– ';color:var(--muted)}
-.create-jev {border-top:1px solid var(--line);padding-top:var(--c3);display:grid;gap:var(--c2)}
-.create-jev > summary {min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
+.create-jev {border-top:1px solid var(--line);padding-top:6px;display:grid;gap:var(--c2)}
+.create-jev > summary {min-height:44px;align-content:center;font-weight:600;cursor:pointer}
 .create-jev label {display:grid;gap:6px;font-weight:600}
 .create-jev input {width:100%;min-height:44px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--inset);color:var(--ink);font:inherit}
 .create-prompt {display:grid;gap:6px;justify-items:start;min-width:0}
@@ -155,3 +156,5 @@
 .create-changes:has(.create-revert) {row-gap:14px}
 /* 보류한 변경: 설명 줄과 44px 버튼이 겹치지 않게 위아래만 띄운다. */
 .create-held .create-changes {margin-block:14px}
+/* 화면 제목(h1)과 같은 말이 두 번 보이지 않게 한다. 화면 읽기에는 구역 이름으로 남긴다. */
+.personal-create>.personal-section-head{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}
