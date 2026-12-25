@@ -1,7 +1,7 @@
 'use strict';
 
 // 받은편지함(여러 Gmail 계정 통합 조회)과 메일→캘린더 자동 등록 규칙 화면.
-// 읽기 흐름은 아무것도 쓰지 않는다. 쓰기는 연결 해제와 규칙 저장 두 가지뿐이며, 실제 자동 등록은 서버 작업이 맡는다.
+// 읽기 흐름은 아무것도 쓰지 않는다. 쓰기는 연결 해제, 규칙 저장, 확인할 메일의 ‘확인함’ 표시뿐이고, 메일로 만드는 할 일·일정·답장은 기존 편집창을 채워 열기만 하며, 실제 자동 등록은 서버 작업이 맡는다.
 (() => {
   const endpoint='/api/personal/mail-inbox';
   const formatter=new Intl.DateTimeFormat('ko-KR',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Seoul'});
@@ -115,7 +115,8 @@
     }
     // 진입 모션은 목록이 새로 나타날 때만. '더 보기'처럼 이어 그릴 때는 목록 전체를 다시 흐리게 하지 않는다.
     const shown=pane.querySelector('.inbox-list');
-    pane.innerHTML='<ul class="personal-list inbox-list'+(shown?'':' is-entering')+'">'+v.messages.map(item=>{
+    pane.innerHTML='<ul class="personal-list inbox-list'+(shown?'':' is-entering')+'">'+v.messages.map((item,index)=>{
+      const open=v.work===item.key;
       const stamp=Date.parse(item.date);
       const link=safeLink(item.link);
       const account=accountOf(v,item.accountId);
@@ -123,8 +124,33 @@
         <strong class="inbox-subject">${escape(item.subject||'(제목 없음)')}</strong>
         <div class="personal-row-meta inbox-meta"><span class="inbox-from">${escape(item.from||'보낸 사람 미확인')}</span>${v.accounts.length>1?'<span class="inbox-account">'+escape(accountName(account))+'</span>':''}${Number.isFinite(stamp)?'<time datetime="'+escape(new Date(stamp).toISOString())+'">'+escape(formatter.format(stamp))+'</time>':''}</div>
         ${item.snippet?'<p class="inbox-snippet">'+escape(item.snippet)+'</p>':''}
-        </div>${link?`<div class="personal-row-actions"><a class="btn inbox-open" href="${escape(link)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="${escape((item.subject||'메일')+' 원본 메일 열기')}">원본 메일</a></div>`:''}</li>`;
+        </div><div class="personal-row-actions"><button type="button" class="btn inbox-open" data-inbox-action="work" data-key="${escape(item.key)}" aria-expanded="${open}" aria-controls="inbox-work-${index}" aria-label="${escape((item.subject||'메일')+' 업무로 만들기')}">업무로 만들기</button>${link?`<a class="btn inbox-open" href="${escape(link)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="${escape((item.subject||'메일')+' 원본 메일 열기')}">원본 메일</a>`:''}</div>
+        <div class="inbox-work" id="inbox-work-${index}" role="group" aria-label="이 메일로 만들기"${open?'':' hidden'}>${[['task','할 일'],['schedule','일정'],['reply','답장 초안']].map(([kind,text])=>
+          `<button type="button" class="btn" data-inbox-action="make" data-kind="${kind}" data-key="${escape(item.key)}">${text}</button>`).join('')}</div></li>`;
     }).join('')+'</ul>';
+  }
+
+  // 받은 메일로 할 일·일정·답장 초안을 연다. 여기서는 아무것도 저장하거나 보내지 않는다. 기존 편집창에 채워 보여 주고,
+  // 저장은 사용자가 누른다. 메일에 적힌 날짜는 추측해서 넣지 않는다.
+  const clip=(value,max)=>String(value).slice(0,max).replace(/[\uD800-\uDBFF]$/,'');
+  function toggleWork(v,button) {
+    v.work=button.getAttribute('aria-expanded')==='true'?'':button.dataset.key;
+    for(const control of v.root.querySelectorAll('[data-inbox-action="work"]')){
+      const open=control.dataset.key===v.work,panel=document.getElementById(control.getAttribute('aria-controls'));
+      control.setAttribute('aria-expanded',String(open));
+      panel.hidden=!open;
+      if(open)window.NuriMotion?.arrive(panel);
+    }
+  }
+  function makeDraft(v,key,kind) {
+    const item=v.messages.find(row=>row.key===key);
+    if(!item)return;
+    const subject=item.subject||'(제목 없음)',from=item.from||'보낸 사람 미확인',stamp=Date.parse(item.date);
+    const opened=kind==='reply'?
+      window.NuriPersonalAutomation?.reviewApprovedDraft('mail',clip(/^re\s*:/i.test(subject)?subject:'Re: '+subject,160),'',null,null,{to:item.address||'',from,snippet:item.snippet||''}):
+      window.NuriPersonalWorkspace?.reviewDraft(kind,{title:clip(subject,160),dueOn:'',
+        detail:['보낸 사람: '+from,Number.isFinite(stamp)?'받은 시각: '+formatter.format(stamp):'',item.snippet||''].filter(Boolean).join('\n')});
+    if(!opened)note(v,'편집창을 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.',true);
   }
 
   function paintAccounts(v) {
@@ -158,8 +184,32 @@
       const existing=row.existing?.title?'기존 일정: '+row.existing.title+(Number.isFinite(start)?' · '+formatter.format(start):''):'';
       return '<li><b>'+escape(row.subject||'(제목 없음)')+'</b><small>'+escape(row.from||'')+(v.accounts.length>1?' · '+escape(accountName(accountOf(v,row.accountId))):'')+'</small>'+
         (reason?'<small>'+escape(reason)+'</small>':'')+(existing?'<small>'+escape(existing)+'</small>':'')+
-        (link?'<a class="personal-link" href="'+escape(link)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="'+escape((row.subject||'메일')+' 원본 메일 확인')+'">원본 메일</a>':'')+'</li>';
+        '<div class="inbox-review-actions"><button type="button" class="btn inbox-open" data-inbox-action="resolve" data-account="'+escape(row.accountId)+'" data-message="'+escape(row.messageId)+'" aria-label="'+escape((row.subject||'메일')+' 확인함')+'">확인함</button>'+
+        (link?'<a class="personal-link" href="'+escape(link)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="'+escape((row.subject||'메일')+' 원본 메일 확인')+'">원본 메일</a>':'')+'</div></li>';
     }).join('')+'</ul></div>';
+  }
+
+  // 확인한 메일을 목록과 탭 숫자에서 뺀다. 서버는 기록을 남겨 두므로 같은 메일이 나중에 자동 등록되지 않는다.
+  async function resolveReview(v,button) {
+    const {account:accountId,message:messageId}=button.dataset;
+    const at=[...v.root.querySelectorAll('[data-inbox-action="resolve"]')].indexOf(button);
+    v.busy=true;setControls(v);
+    try {
+      const result=await request(v,null,{action:'resolve-review',accountId,messageId});
+      if(!current(v))return;
+      v.reviews=Array.isArray(result.reviews)?result.reviews:v.reviews.filter(row=>row.accountId!==accountId||row.messageId!==messageId);
+      paintReviews(v);
+      note(v,'확인한 메일을 목록에서 뺐습니다.');
+    } catch(error) {
+      if(current(v))note(v,error.status?error.message:'처리 결과를 확인하지 못했습니다. 다시 조회해 주세요.',true);
+    } finally {
+      v.busy=false;
+      if(current(v)){
+        setControls(v);
+        const left=v.root.querySelectorAll('[data-inbox-action="resolve"]');
+        (left[Math.min(at,left.length-1)]||document.querySelector('[data-mail-link="rules"]'))?.focus({preventScroll:true});
+      }
+    }
   }
 
   function paintRule(v) {
@@ -335,7 +385,10 @@
       if(action==='close')return v.dialog.close();
       if(v.busy||v.loading)return;
       if(action==='refresh')return void loadInbox(v);
+      if(action==='work')return toggleWork(v,button);
+      if(action==='make')return makeDraft(v,button.dataset.key,button.dataset.kind);
       if(action==='more')return void loadInbox(v,{append:true});
+      if(action==='resolve')return void resolveReview(v,button);
       if(action==='disconnect'){
         const account=accountOf(v,button.dataset.id);
         if(!account)return;
@@ -388,7 +441,7 @@
       return;
     }
     if(view){view.read?.abort();view=null;}
-    const v={root,owner,accounts:[],rules:[],calendars:null,timezones:null,configured:true,reviews:[],messages:[],errors:[],nextCursor:null,filter:'',ruleAccount:'',calendarConnected:false,loaded:false,loading:false,busy:false,read:null};
+    const v={root,owner,accounts:[],rules:[],calendars:null,timezones:null,configured:true,reviews:[],messages:[],errors:[],nextCursor:null,filter:'',work:'',ruleAccount:'',calendarConnected:false,loaded:false,loading:false,busy:false,read:null};
     view=v;
     root.innerHTML=layout();
     v.dialog=root.querySelector('dialog');

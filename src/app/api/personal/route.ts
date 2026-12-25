@@ -84,6 +84,31 @@ async function draftFrom(owner: string, input: Record<string, unknown>, previous
   };
 }
 
+// 되돌리기 요청의 원래 시각. 화면이 받았던 값을 그대로 돌려보내는 것이므로 형식만 확인한다.
+function stamp(value: unknown) {
+  if (typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
+  throw new MarketError('되돌릴 항목을 확인해주세요.');
+}
+
+async function restored(owner: string, input: Record<string, unknown>) {
+  // 그사이 프로젝트가 지워졌으면 연결만 빼고 되살린다.
+  const draft = await draftFrom(owner, input).catch(error => {
+    if (input.projectId && error instanceof MarketError && error.status === 404) return draftFrom(owner, {...input, projectId: null});
+    throw error;
+  });
+  const focusOn = calendarDate(input.focusOn ?? null);
+  const focusTime = input.focusTime ?? null;
+  if (!focusOn !== !focusTime || focusTime && (typeof focusTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(focusTime))) throw new MarketError('되돌릴 항목을 확인해주세요.');
+  return {
+    ...draft,
+    ...(draft.done ? {completedAt: stamp(input.completedAt ?? input.updatedAt)} : {}),
+    ...(focusOn && focusTime ? {focusOn, focusTime: focusTime as string} : {}),
+    createdAt: stamp(input.createdAt),
+    updatedAt: stamp(input.updatedAt),
+    version: integer(input.version, '저장 버전', 1, Number.MAX_SAFE_INTEGER - 1),
+  };
+}
+
 function rejected(error: unknown) {
   const response = failure(error);
   response.headers.set('Cache-Control', headers['Cache-Control']);
@@ -120,6 +145,12 @@ export async function POST(req: NextRequest) {
     if (input.action === 'create') {
       const id = input.id === undefined ? undefined : recordId(input.id);
       const item = await workspace.create(await draftFrom(account.id,input), id);
+      if (!item) throw changed();
+      return Response.json({item}, {headers});
+    }
+
+    if (input.action === 'restore') {
+      const item = await workspace.restore(recordId(input.id), await restored(account.id, input));
       if (!item) throw changed();
       return Response.json({item}, {headers});
     }

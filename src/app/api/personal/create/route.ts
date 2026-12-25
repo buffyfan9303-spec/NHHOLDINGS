@@ -1,6 +1,6 @@
 import type {NextRequest} from 'next/server';
 import {automationActor} from '@/lib/personal-automation-access';
-import {changeCreation, createCreation, listCreations, refineBrief} from '@/lib/personal-create';
+import {changeCreation, createCreation, exportCreation, listCreations, refineBrief} from '@/lib/personal-create';
 import {changeJev, jevStatus} from '@/lib/personal-jev';
 import {body, failure, sharedLimit, requireOrigin} from '@/lib/security';
 
@@ -18,6 +18,9 @@ function rejected(error: unknown) {
 export async function GET(req: NextRequest) {
   try {
     const actor = await automationActor(req);
+    // HTML은 JSON 문자열로만 내려준다. 누리원 주소에서 문서로 열리지 않아 결과 안의 스크립트가 로그인 상태에 닿지 못한다.
+    const wanted = req.nextUrl.searchParams.get('export');
+    if (wanted !== null) return Response.json(await exportCreation(actor.id, wanted), {headers});
     const [list, jev] = await Promise.all([listCreations(actor.id), jevStatus(actor.id)]);
     return Response.json({...list, jev}, {headers});
   } catch (error) {

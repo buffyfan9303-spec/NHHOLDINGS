@@ -184,6 +184,26 @@ test('personal scope is explicit, account data stays private, and a revoke stops
     assert.deepEqual((await state('second')).items, []);
     assert.equal((await state('first')).items.length, 1);
 
+    // 삭제 되돌리기: 같은 ID·만든 시각·완료 상태로 한 번만 되살리고, 남의 기록이나 그사이 바뀐 기록은 건드리지 않는다.
+    const undoId = '3d8af025-86e5-4ef0-8fc5-075f6a370077';
+    await saved('first', {action: 'create', id: undoId, kind: 'task', title: '되돌릴 일', detail: '내용', dueOn: '2026-11-21', dueTime: '09:30'});
+    const doneItem = await saved('first', {action: 'complete', id: undoId, version: 1, done: true});
+    assert.equal((await personalSave('first', {action: 'restore', ...doneItem, title: '덮어쓰기'})).status, 409, '있는 기록은 덮어쓰지 않는다');
+    assert.equal((await personalSave('first', {action: 'remove', id: undoId, version: 2})).status, 200);
+    assert.equal((await personalSave('second', {action: 'restore', ...doneItem}, origin, users.first.id)).status, 409, '계정이 바뀐 탭에서는 되돌리지 않는다');
+    const back = await saved('first', {action: 'restore', ...doneItem, focusOn: '2026-11-21', focusTime: '10:00', ownerId: users.second.id});
+    assert.deepEqual(back, {...doneItem, focusOn: '2026-11-21', focusTime: '10:00', version: 3});
+    assert.deepEqual(await saved('first', {action: 'restore', ...doneItem, focusOn: '2026-11-21', focusTime: '10:00'}), back, '다시 보내도 한 건');
+    assert.equal((await state('first')).items.length, 2);
+    assert.deepEqual((await state('second')).items, []);
+    assert.equal((await personalSave('first', {action: 'remove', id: undoId, version: 2})).status, 409, '이전 버전으로는 지워지지 않는다');
+    assert.equal((await personalSave('first', {action: 'remove', id: undoId, version: 3})).status, 200);
+    for (const bad of [{createdAt: 'x'}, {updatedAt: undefined}, {version: 0}, {focusOn: '2026-11-21'}, {focusOn: '2026-11-21', focusTime: '25:00'}, {title: ''}])
+      assert.equal((await personalSave('first', {action: 'restore', ...doneItem, ...bad})).status, 400, JSON.stringify(bad));
+    const orphan = await saved('first', {action: 'restore', ...doneItem, projectId: '3d8af025-86e5-4ef0-8fc5-075f6a370099'});
+    assert.equal(orphan.projectId, undefined, '지워진 프로젝트 연결만 뺀다');
+    assert.equal((await personalSave('first', {action: 'remove', id: undoId, version: orphan.version})).status, 200);
+
     for (const invalid of [
       {kind: 'schedule', dueOn: '2026-02-30'},
       {kind: 'schedule'},

@@ -434,6 +434,15 @@ export async function listCreations(actor:string){
   return {kinds:createKinds,providers,creations:rows.map(row=>view(row.id.slice(actor.length+1),row.data))};
 }
 
+// 내려받기: 본인 기록의 저장된 HTML 원문만 돌려준다. 시범 링크가 꺼졌거나 만료됐어도 만든 사람은 가져갈 수 있다.
+export async function exportCreation(actor:string,id:string){
+  if(!uuidPattern.test(id))throw missing();
+  const {rows}=await pool().query<{title:string;kind:string;html:string|null}>(
+    "SELECT data->>'title' AS title,data->>'kind' AS kind,data->>'html' AS html FROM nh_documents WHERE "+owned+" AND data->>'status'='ready'",[docId(actor,id),actor]);
+  if(!rows[0]?.html)throw missing();
+  return {id,title:rows[0].title,kind:rows[0].kind,html:rows[0].html};
+}
+
 // 직전 결과로 돌아가는 것은 그 결과가 자체 검사도 통과할 때만이다. 아니면 이전처럼 다음 AI로 넘어간다.
 const publishable=(k:CreateKind,content:CreateContent)=>checkHtml(k,renderCreation(k,content)).every(check=>check.ok);
 type Clock={left:()=>number};

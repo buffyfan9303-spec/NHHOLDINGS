@@ -574,6 +574,25 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     assert.equal(friendSame.status,'ready');
     assert.notEqual(friendSame.link,made.app.link);
     assert.equal((await json(await list(request('owner')))).creations.filter((c:{id:string})=>c.id===made.app.id).length,1);
+    // 10-0. 내려받기: 만든 사람만, 링크가 꺼져 있어도, HTML은 JSON 문자열로만 받는다.
+    const take = (account:Account|undefined,id:string) => list(new NextRequest(origin+'/api/personal/create?export='+encodeURIComponent(id),
+      {headers:account?{Cookie:'nh_access='+account,'X-Personal-Account':users[account].id}:{}}));
+    const appRow = (await json(await list(request('owner')))).creations.find((c:{id:string})=>c.id===made.app.id);
+    const appOff = await json(await act(request('owner',{action:'unshare',id:made.app.id,version:appRow.version})));
+    const taken = await take('owner',made.app.id);
+    assert.match(taken.headers.get('content-type')!,/^application\/json/);
+    assert.equal(taken.headers.get('cache-control'),'private, no-store');
+    const file = await json(taken);
+    assert.deepEqual(Object.keys(file).sort(),['html','id','kind','title']);
+    assert.equal(file.kind,'app');
+    const on2 = await json(await act(request('owner',{action:'share',id:made.app.id,version:appOff.version})));
+    Object.assign(made.app,on2);
+    assert.equal(file.html,await (await open(on2.link)).text(),'시범 링크와 같은 원문');
+    await json(await take('friend',shopId),404);
+    assert.notEqual((await json(await take('friend',made.app.id))).html,file.html,'같은 ID여도 각자의 기록');
+    for (const bad of ['','x',randomUUID()]) await json(await take('owner',bad),404);
+    assert.equal((await take(undefined,made.app.id)).status,401);
+
     // 10-1. 승인이 취소된 사용자의 시범 링크는 닫히고, 다시 승인되면 만료 전까지 열린다. 운영자 링크는 그대로다.
     const accessTo = (patch:object) => database.query("UPDATE nh_documents SET data=data||$2::jsonb WHERE kind='access' AND id=$1",[users.friend.id,JSON.stringify(patch)]);
     assert.equal((await open(friendSame.link)).status,200);

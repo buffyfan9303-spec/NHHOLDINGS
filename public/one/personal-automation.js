@@ -299,11 +299,15 @@
 
   function draftEditor(view,item,cardChoice=null,seed=null) {
     if(view.kind==='mail'){
+      const reply=item?null:seed?.reply;
       modal(view,'draft',item?.id,`
-        <label>받는 사람<input name="to" type="email" required maxlength="254" value="${escape(item?.to)}"></label>
+        ${reply?`<div class="auto-approval-preview"><strong>받은 메일</strong><p class="auto-caption">${escape(reply.from)}</p><p>${escape(reply.snippet)}</p></div>
+        <p class="auto-caption">원래 대화에 이어지지 않는 새 메일입니다. 메일을 받은 계정이 아니라 ‘보내는 계정’에서 나갑니다.</p>`:''}
+        <label>받는 사람<input name="to" type="email" required maxlength="254" value="${escape(item?.to??reply?.to)}"></label>
         <label>제목<input name="subject" required maxlength="160" value="${escape(item?.subject??seed?.title)}"></label>
         <label>본문<textarea name="body" rows="6" maxlength="16000" required>${escape(item?.body??seed?.text)}</textarea></label>`,
-      item?'메일 초안 편집':'새 메일 초안','초안 저장');
+      item?'메일 초안 편집':reply?'답장 초안':'새 메일 초안','초안 저장');
+      if(reply?.to)view.form.elements.body.focus();
       return projectField(view,item,seed);
     }
     const accounts=connectedAccounts(view);
@@ -770,7 +774,8 @@
     draftEditor(view,null,{id:pending.id,slide:pending.slide,accountId:account.id});
   }
 
-  function reviewApprovedDraft(kind,title,text,card=null,project=null) {
+  // reply: 받은 메일에 답장할 때만 넘긴다. {to,from,snippet} 가운데 to만 초안에 들어가고 나머지는 편집창에 참고로 보인다.
+  function reviewApprovedDraft(kind,title,text,card=null,project=null,reply=null) {
     const owner=window.NuriPersonalAccount;
     if(!owner||!['mail','social'].includes(kind))return false;
     const media=kind==='social'&&card&&typeof card.id==='string'&&cardIdPattern.test(card.id)&&Number.isInteger(card.slide)&&card.slide>=0?
@@ -778,7 +783,7 @@
     // Carry only the current AI project; the server re-checks ownership before saving it.
     const linked=project&&typeof project.id==='string'&&project.id&&project.id.length<=100?
       {id:project.id,name:typeof project.name==='string'?project.name.slice(0,160):''}:null;
-    approvedDraft={kind,title,text,owner,card:media,project:linked};
+    approvedDraft={kind,title,text,owner,card:media,project:linked,reply};
     openScreen(kind);
     return true;
   }

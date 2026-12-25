@@ -267,6 +267,8 @@
   function list(rows, blank, compact=false) {
     if(!rows.length) return '<p class="personal-empty">'+blank+'</p>';
     return '<ul class="personal-list">'+rows.map(item => {
+      if(item===removed?.item)return '<li class="personal-row is-removed" data-removed><div class="personal-row-text"><span>‘'+esc(item.title)+'’ 삭제함</span>'+
+        (removed.error?'<p class="personal-late">'+esc(removed.error)+'</p>':'')+'</div><div class="personal-row-actions"><button type="button" class="personal-action" data-personal-undo aria-label="'+esc('‘'+item.title+'’ 삭제 되돌리기')+'">되돌리기</button></div></li>';
       const isTask = item.kind==='task';
       const link = item.kind==='link'?safeLink(item.detail):'';
       const automation=item.kind==='mail'||item.kind==='social';
@@ -626,7 +628,29 @@
     calendarLine.hidden=false;
   }
 
+  // 방금 지운 한 건만 잠깐 메모리에 들고 있다가 그 자리에서 되돌릴 수 있게 한다. 화면을 가리거나 계정이 바뀌면 바로 버린다.
+  let removed = null;
+  function dropRemoved() {
+    if(!removed)return;
+    clearTimeout(removed.timer);
+    removed = null;
+    const row = document.querySelector('[data-removed]');
+    if(!row)return;
+    const focused = row.contains(document.activeElement);
+    // 다른 줄에 있는 초점을 잃지 않도록 전체를 다시 그리지 않고 이 줄만 뺀다.
+    if(row.parentElement.children.length>1)row.remove();
+    else row.parentElement.outerHTML = list([],'저장한 항목이 없습니다.');
+    if(focused)el('personal-add').focus({preventScroll:true});
+  }
+  function holdRemoved(item,error='') {
+    clearTimeout(removed?.timer);
+    removed = {item,error,timer:setTimeout(dropRemoved,10000)};
+    paintItems();
+    document.querySelector('[data-personal-undo]')?.focus({preventScroll:true});
+  }
+
   function paintItems() {
+    if(removed&&items.some(item=>item.id===removed.item.id)){clearTimeout(removed.timer);removed=null;}
     const now = day();
     const tasks = items.filter(item=>item.kind==='task'&&!item.done).sort(dateOrder);
     const schedule = items.filter(item=>item.kind==='schedule'&&item.dueOn>=now).sort(dateOrder);
@@ -653,10 +677,10 @@
     el('personal-pinned').innerHTML = list(links.slice(0,5),'바로가기를 추가할 수 있습니다.',true)+moreRows(links.length-5,'‘바로가기 관리’');
     const kind = kinds[view];
     if(kind) {
-      const rows = items.filter(item=>item.kind===kind&&(kind!=='task'||taskState==='all'||
+      const rows = (removed?[removed.item,...items]:items).filter(item=>item.kind===kind&&(kind!=='task'||taskState==='all'||
         (taskState==='done'?item.done:!item.done&&(taskState==='active'||!!item.dueOn&&item.dueOn<now))));
       rows.sort(kind==='task'?(a,b)=>Number(a.done)-Number(b.done)||dateOrder(a,b):kind==='schedule'?dateOrder:recent);
-      el('personal-list-title').textContent = view==='schedule'&&scheduleMode==='week'?'주간 계획':names[view]+' '+rows.length+'건';
+      el('personal-list-title').textContent = view==='schedule'&&scheduleMode==='week'?'주간 계획':names[view]+' '+(rows.length-Number(rows.includes(removed?.item)))+'건';
       el('personal-list').innerHTML = list(rows,'저장한 항목이 없습니다.');
     }
   }
@@ -842,7 +866,8 @@
     form.reset();
     form.elements.title.value = draft?.title||'';
     projectChoices(form.elements.projectId,draft?.projectId,'연결 안 함','personal-item-project-label');
-    form.elements.dueOn.value = draft?.dueOn||(kind==='schedule'?day():'');
+    // 날짜를 모르는 초안(dueOn:'')은 오늘로 채우지 않는다. 일정이면 사용자가 날짜를 골라야 저장된다.
+    form.elements.dueOn.value = draft?.dueOn??(kind==='schedule'?day():'');
     form.elements.dueOn.required = kind==='schedule';
     form.elements.dueTime.value = draft?.dueTime||'';
     const isLink = kind==='link';
@@ -876,6 +901,7 @@
   }
   // 다른 계정·로그아웃·세션 만료: 보관한 입력과 이 문서에 남은 입력을 모두 버린다.
   function forget() {
+    dropRemoved();
     drafts.clear();
     try{localStorage.removeItem('nuri-one-resume');}catch{}
     suspendedEditor=null;
@@ -962,7 +988,10 @@
     control.disabled = true;
     try {
       saveLocal(await api({action:action==='remove'?'remove':'complete',id:item.id,version:item.version,done:!item.done}),item.id);
-      if(hadFocus) {
+      if(action==='remove'){
+        holdRemoved(item);
+        arrive(document.querySelector('[data-removed]'));
+      } else if(hadFocus) {
         const same = document.querySelector('[data-item="'+item.id+'"][data-personal-action="'+action+'"]');
         (same||el(view==='home'?'personal-home-title':'personal-add'))?.focus({preventScroll:true});
         if(action==='toggle'&&same&&window.matchMedia('(prefers-reduced-motion: no-preference)').matches)
@@ -970,6 +999,20 @@
       }
     } catch(error) {el('personal-message').textContent = error.message;}
     finally {saving=false;control.disabled=false;}
+  });
+
+  document.addEventListener('click',async event=>{
+    const control = event.target.closest('[data-personal-undo]');
+    if(!control||saving||!ready||!removed) return;
+    const {item,timer} = removed, held = removed;
+    clearTimeout(timer);
+    saving = true;
+    control.disabled = true;
+    try {
+      saveLocal(await api({...item,action:'restore'}));
+      document.querySelector('[data-item="'+item.id+'"][data-personal-action="edit"]')?.focus({preventScroll:true});
+    } catch(error) {if(removed===held)holdRemoved(item,'되돌리지 못했습니다. '+error.message);}
+    finally {saving=false;}
   });
 
   taskFilters.addEventListener('click',event=>{
@@ -1077,6 +1120,7 @@
     el('personal-main').focus();
   });
   function mask(){
+    dropRemoved();
     if(ready)drafts.mark(accountId);
     checkNumber++;
     activeCheck?.abort();

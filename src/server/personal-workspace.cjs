@@ -78,7 +78,19 @@ function personalWorkspace(ownerId) {
     )).rows.length === 1;
   }
 
-  return {list, get, create, update, remove};
+  // 방금 지운 기록을 같은 ID로 되살린다. 이미 있으면 덮어쓰지 않고, 응답을 못 받아 다시 보낸 같은 요청만 성공으로 본다.
+  async function restore(id, {version, ...fields}) {
+    const data = {...fields, ownerId, version: version + 1};
+    const row = (await query(
+      "INSERT INTO nh_documents(workspace,kind,id,data) VALUES('live','personal-item',$1,$2) ON CONFLICT DO NOTHING RETURNING id,data",
+      [key(id)[0], JSON.stringify(data)],
+    )).rows[0];
+    if (row) return item(row);
+    const saved = await get(id);
+    return saved && Object.keys(data).every(field => field === 'ownerId' || saved[field] === data[field]) ? saved : null;
+  }
+
+  return {list, get, create, update, remove, restore};
 }
 
 module.exports = {personalWorkspace, uuidPattern};
