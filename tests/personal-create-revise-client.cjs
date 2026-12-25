@@ -156,6 +156,7 @@ async function scenario(page,tag,width){
  // 목록을 다시 그려도(다른 카드의 링크 끄기) 적던 지시는 남는다.
  const order='첫 상품 가격을 9천 원으로, 색은 초록 계열로';
  await instruction.fill(order);
+ await root.locator('[data-create-id="'+legacyId+'"]').getByText('링크·파일 관리').click();
  await root.locator('[data-create-id="'+legacyId+'"]').getByRole('button',{name:'링크 끄기'}).click();
  await page.getByText('시범 링크를 껐습니다.').waitFor();
  posts.length=0;
@@ -279,6 +280,7 @@ async function scenario(page,tag,width){
  await root.locator('[data-create-family="'+parentId+'"] [data-create-versions]').click();
  // 2-5. 링크 끄기 중에 화면을 떠나도 예외 없이 끝난다(페이지 오류는 시나리오 끝에서 확인).
  unshareSlow=true;
+ await root.locator('[data-create-id="'+parentId+'"]').getByText('링크·파일 관리').click();
  await root.locator('[data-create-id="'+parentId+'"]').getByRole('button',{name:'링크 끄기'}).click();
  await page.waitForFunction(()=>document.querySelector('[data-create-form]')?.getAttribute('aria-busy')==='true');
  await page.evaluate(()=>{window.NuriPersonalCreate.suspend();});

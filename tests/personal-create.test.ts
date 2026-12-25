@@ -187,7 +187,7 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
       const result = await json(await create('owner',k,'draft'));
       assert.equal(result.status,'ready',k+': '+result.error);
       assert.match(result.link,/^\/try\/[A-Za-z0-9_-]{32}$/);
-      assert.ok(result.checks.every((c:{ok:boolean})=>c.ok));
+      assert.ok(result.checks.every((c:{ok:boolean;warn?:boolean})=>c.ok||c.warn));
       assert.equal(result.source,'draft');
       if (k==='poster') assert.ok(result.imagePrompt.length>0);
       if (k==='motion') assert.ok(result.videoPrompt.length>0);
@@ -409,6 +409,21 @@ test('one-click creation is idempotent, verifies and repairs AI output, falls ba
     const aiBefore = calls.length;
     await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:revised.id,revert:['shippingFee'],source:'draft'})),400);
     await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:shopId,revert:['palette.accent'],source:'draft'})),400);
+    // 다른 디자인으로: AI를 부르지 않고 배치만 바꾼 새 판. 같은 요청 ID를 다시 보내도 한 건이다.
+    {
+      const before = calls.length, restyleId = randomUUID();
+      const restyle = () => act(request('owner',{action:'create',requestId:restyleId,parentId:revised.id,restyle:true,source:'draft'}));
+      const styled = await json(await restyle());
+      assert.equal(styled.status,'ready',styled.error);
+      assert.equal(styled.parentId,revised.id);
+      assert.ok(styled.changePaths.length>0&&styled.changePaths.every((p:string)=>p.startsWith('design')),JSON.stringify(styled.changePaths));
+      assert.match(styled.cover,/^<svg /);
+      assert.equal((await json(await restyle())).id,styled.id);
+      assert.equal(calls.length,before,'restyle never calls an AI');
+      await json(await act(request('owner',{action:'create',requestId:randomUUID(),restyle:true,kind:'shop',brief:'원본 없음',source:'draft'})),400);
+      await json(await act(request('friend',{action:'create',requestId:randomUUID(),parentId:revised.id,restyle:true,source:'draft'})),404);
+      await json(await act(request('owner',{action:'remove',id:styled.id,version:styled.version})));
+    }
     const undone = await json(await act(request('owner',{action:'create',requestId:randomUUID(),parentId:revised.id,revert:['palette.accent'],source:'draft'})));
     assert.equal(undone.status,'ready',undone.error);
     assert.equal(calls.length,aiBefore,'revert never calls AI');

@@ -84,6 +84,14 @@ export function holdUnasked(k:CreateKind,before:CreateContent,after:CreateConten
   const hold=(node:Json,key:string,was:unknown,path:string)=>{held.push({path,value:node[key]});node[key]=was;};
   const field=(key:string,topic:Topic)=>{if(!same(old[key],content[key])&&!allowed(topic)&&!quoted(content[key]))hold(content,key,old[key],key);};
 
+  // 핵심 정보 표(일시·장소·가격·정원)는 손님과의 약속이다. 값이 달라졌는데 지시가 그런 이야기를 하지 않았으면 통째로 보류한다.
+  const table=(key:string)=>{
+    const was=(old[key]??[]) as {value?:string}[],now=(content[key]??[]) as {value?:string}[];
+    if(same(was,now)||(['date','contact','price','structure'] as const).some(allowed))return;
+    if(now.length===was.length&&now.every((row,i)=>same(row,was[i])||quoted(row.value)))return;
+    hold(content,key,old[key],key);
+  };
+
   if(k==='shop'){
     field('brand','brand');field('freeShippingOver','shippingFee');field('shippingFee','shippingFee');field('shippingNote','shipping');field('returnNote','returns');
     // 상품은 순서가 아니라 이름으로 맞춘다. 이름이 바뀐 상품은 같은 자리의 옛 상품으로 본다.
@@ -104,9 +112,10 @@ export function holdUnasked(k:CreateKind,before:CreateContent,after:CreateConten
         hold(product as unknown as Json,'price',was[match[i]].price,'products['+i+'].price');
     });
   }
-  if(k==='landing'){field('brand','brand');field('contactNote','contact');}
+  if(k==='landing'){field('brand','brand');field('contactNote','contact');table('facts');}
   if(k==='app')field('name','brand');
   if(k==='poster'){
+    table('details');
     const footer=(content as unknown as PosterContent).footer;
     if(footer!==old.footer&&!allowed('date')&&!allowed('contact')&&!quoted(footer))hold(content,'footer',old.footer,'footer');
   }

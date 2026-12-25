@@ -421,4 +421,5 @@
 /* 정렬: 초점 테두리가 잘리지 않을 여유는 두고, 대화·입력칸은 머리글과 같은 세로선에 맞춘다. */
 .personal-ai-history,.personal-ai-handoff-content{margin-inline:-3px}
 .personal-ai-compose{margin-inline:-4px}
+.personal-ai-compose>label:has(>textarea)+.personal-ai-actions{margin-top:8px}
 @media(max-width:680px){.personal-ai-compose{padding-inline:4px}}
