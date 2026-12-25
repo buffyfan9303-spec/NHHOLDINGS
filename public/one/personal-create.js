@@ -7,9 +7,20 @@
     shop:['쇼핑몰','상품 목록·분류·장바구니·시범 주문까지','예: 제주 감귤로 만든 수제 잼 쇼핑몰. 선물세트와 정기배송을 함께 팔고 싶어요.'],
     landing:['웹페이지','서비스 소개·특징·진행 방법·문의 안내','예: 1인 세무사 사무실 소개 페이지. 프리랜서와 소상공인 대상, 첫 상담 무료.'],
     app:['앱','탭·검색·목록·새 항목 추가가 되는 모바일 웹 앱','예: 동네 헬스장 회원이 수업을 보고 예약 메모를 남기는 앱.'],
-    poster:['포스터 이미지','세로 포스터 SVG + 이미지 생성 AI용 프롬프트','예: 12월 20일 성수동 플리마켓 홍보 포스터, 따뜻하고 경쾌하게.'],
-    motion:['모션 영상','장면이 이어지는 모션 시안 + 영상 생성 AI용 프롬프트','예: 새로 연 베이커리 인스타 릴스 15초, 아침 빵 굽는 분위기.'],
+    poster:['포스터 이미지','바로 올릴 수 있는 세로 포스터 PNG와 이미지 AI용 프롬프트','예: 12월 20일 성수동 플리마켓 홍보 포스터, 따뜻하고 경쾌하게.'],
+    motion:['모션 영상','영상 파일로 저장되는 장면 영상과 영상 AI용 프롬프트','예: 새로 연 베이커리 인스타 릴스 15초, 아침 빵 굽는 분위기.'],
   };
+  // 요청에 넣으면 결과가 크게 달라지는 것들. 누르면 요청 끝에 '이름: '을 붙여 이어서 적게 한다.
+  const hints = {
+    shop:['대표 상품과 가격', '주요 손님', '배송 조건', '색·분위기'],
+    landing:['대상 손님', '일정·가격·정원', '다른 곳과 다른 점', '색·분위기'],
+    app:['누가 언제 쓰나', '목록에 보일 것', '새 항목 입력 칸', '색·분위기'],
+    poster:['날짜·시간·장소', '입장·참여 방법', '주인공이 될 사물', '색·분위기'],
+    motion:['쓰일 곳', '길이', '첫 장면 한마디', '색·분위기'],
+  };
+  const hintNames = new Set(Object.values(hints).flat());
+  // 이름만 붙이고 비워 둔 줄은 보내지 않는다.
+  const cleanBrief = text => text.split('\n').filter(line => !(/:\s*$/.test(line) && hintNames.has(line.replace(/:\s*$/, '').trim()))).join('\n').trim();
   let root, owner = null, controller = null, state = null, busy = false, requestId = null, last = null;
   // 고쳐 만들기 입력은 목록을 다시 그려도 남도록 따로 둔다(같은 지시로 다시 누르면 같은 요청 ID).
   let revise = null, undoBrief = null;
@@ -27,14 +38,14 @@
     const form = root.querySelector('[data-create-form]');
     form.elements.kind.value = saved.kind;
     form.elements.brief.value = saved.brief;
-    form.elements.brief.placeholder = kinds[saved.kind][2];
+    root.querySelector('[name=kind]:checked').dispatchEvent(new Event('change', {bubbles:true}));
     requestId = saved.requestId; revise = saved.revise;
     // 만드는 방법은 목록을 불러온 뒤 paint()가 고른다. 그사이 연결이 끊긴 AI면 기본값으로 돌아간다.
     const source = form.elements.source;
     if (saved.source) { source.append(Object.assign(el('option', '불러오는 중'), {value:saved.source})); source.value = saved.source; }
   }
   // 펼친 판 묶음(원본 ID)과 경과 시간 타이머. 목록을 다시 그려도 펼친 상태는 유지한다.
-  const openFamilies = new Set();
+  const openFamilies = new Set(), openMore = new Set();
   let ticker = null;
   // 종류별 작은 아이콘(장식). 이름은 옆 글자가 알려 주므로 화면 읽기 프로그램에는 숨긴다.
   const kindIcons = {
@@ -115,23 +126,36 @@
       const origin = state?.creations?.find(c => c.id === item.parentId);
       head.append(el('p', '고친 판' + (origin ? ' · 원본: ' + origin.title : '') + (item.instruction ? ' · 지시: ' + item.instruction : ''), 'create-meta create-lineage'));
     }
+    // 표지: 이미지로만 불러오므로 안에 무엇이 있어도 실행되지 않는다. 예전 결과에는 표지가 없다.
+    if (item.cover) {
+      const cover = el('div', null, 'create-cover'), image = el('img');
+      cover.dataset.kind = item.kind;
+      image.alt = ''; image.decoding = 'async';
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(item.cover);
+      cover.append(image);
+      node.append(cover);
+      node.classList.add('has-cover');
+    }
     node.append(head);
     if (item.status === 'failed') node.append(el('p', item.error || '만들지 못했습니다.', 'create-error'));
     if (item.status === 'running') node.append(el('p', '만드는 중입니다. 잠시 후 새로고침해 주세요.', 'create-meta'));
     if (item.status === 'ready') {
       const actions = el('div', null, 'create-actions');
+      // 목록 카드는 자주 쓰는 동작만 밖에 두고, 링크·파일 관리는 접어 둔다. 방금 만든 결과에서는 모두 펼쳐 보인다.
+      const more = featured ? actions : el('div', null, 'create-actions');
       let expiry = null;
       if (item.link) {
         const open = el('a', '시범 링크 열기', 'btn primary');
         open.href = item.link; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.dataset.createLink = '';
         const share = el('button', '링크 복사', 'btn'); share.type = 'button';
         share.addEventListener('click', () => copy(absolute(item.link), share));
-        actions.append(open, share, button('링크 끄기', () => change(item, 'unshare', '시범 링크를 껐습니다.')));
+        actions.append(open);
+        more.append(share, button('링크 끄기', () => change(item, 'unshare', '시범 링크를 껐습니다.')));
         expiry = el('p', '링크 만료: ' + when.format(new Date(item.expiresAt)) + ' · 링크를 아는 사람은 로그인 없이 볼 수 있습니다.', 'create-meta create-expiry');
       } else actions.append(button('시범 링크 만들기', () => change(item, 'share', '새 시범 링크를 만들었습니다.')));
       // 가져가기: 링크가 꺼져 있어도 쓸 수 있다. 포스터는 바로 올릴 수 있는 그림 파일을 먼저 둔다.
       if (item.kind === 'poster') actions.append(button('PNG 저장', event => void take(item, 'png', event.currentTarget)));
-      actions.append(button('HTML 저장', event => void take(item, 'html', event.currentTarget)));
+      more.append(button('HTML 저장', event => void take(item, 'html', event.currentTarget)));
       if (item.revisable && state?.providers?.length) {
         const open = revise?.id === item.id;
         const toggle = button(open ? '고쳐 만들기 닫기' : '고쳐 만들기', () => {
@@ -145,9 +169,21 @@
         toggle.dataset.createRevise = '';
         actions.append(toggle);
       }
+      if (item.revisable) {
+        const restyle = button('다른 디자인으로', () => void submitEdit(item, 'restyle', true, '다른 디자인'));
+        restyle.dataset.createRestyle = '';
+        actions.append(restyle);
+      }
       // 위계: 제목 → 링크 동작 → 바뀐 점 → 자체 검사 → 프롬프트.
       node.append(actions);
-      if (expiry) node.append(expiry);
+      if (!featured) {
+        const manage = el('details', null, 'create-more');
+        manage.open = openMore.has(item.id);
+        manage.addEventListener('toggle', () => { if (manage.open) openMore.add(item.id); else openMore.delete(item.id); });
+        manage.append(el('summary', '링크·파일 관리'), more);
+        if (expiry) manage.append(expiry);
+        node.append(manage);
+      } else if (expiry) node.append(expiry);
       if (item.revisable && revise?.id === item.id) node.append(reviseForm(item));
       if (featured && !item.revisable) node.append(el('p', '이 결과는 고쳐 만들기 기능 전에 만들어 내용이 남아 있지 않습니다. 같은 요청으로 새로 만들면 고칠 수 있습니다.', 'create-meta'));
       else if (featured && !state?.providers?.length) node.append(el('p', 'AI 비서 → API 설정에서 AI를 연결하면 이 결과를 말로 고쳐 새 판을 만들 수 있습니다.', 'create-meta'));
@@ -207,7 +243,7 @@
         if (window.confirm('이 결과와 시범 링크를 삭제할까요?')) change(item, 'remove', '삭제했습니다.');
       });
       remove.classList.add('create-remove');
-      (node.querySelector('.create-actions') ?? node.appendChild(el('div', null, 'create-actions'))).append(remove);
+      (node.querySelector('.create-more .create-actions') ?? node.querySelector('.create-actions') ?? node.appendChild(el('div', null, 'create-actions'))).append(remove);
     }
     return node;
   }
@@ -293,21 +329,25 @@
 
   // 같은 판·같은 값을 다시 누르면 같은 요청 ID로 이어 가도록 기억한다(중복 판 방지).
   const revertIds = new Map();
-  // mode: 'revert'(바로 앞 판 값으로) 또는 'apply'(보류한 변경 적용). 둘 다 AI 없이 새 판을 만든다.
+  // mode: 'revert'(바로 앞 판 값으로), 'apply'(보류한 변경 적용), 'restyle'(배치·글꼴만 바꾸기). 모두 AI 없이 새 판을 만든다.
   async function submitEdit(item, mode, paths, label) {
     if (busy || !owner) return;
-    const applying = mode === 'apply';
-    const key = [item.id, mode, ...paths].join('\n');
+    const [doing, did, failed] = {
+      apply:['‘' + label + '’을(를) 적용한 새 판을 만드는 중입니다.', '적용한 새 판을 만들었습니다.', '적용하지 못했습니다.'],
+      revert:['‘' + label + '’을(를) 이전 값으로 되돌린 새 판을 만드는 중입니다.', '되돌린 새 판을 만들었습니다.', '되돌리지 못했습니다.'],
+      restyle:['내용은 그대로 두고 배치와 글꼴을 바꾼 새 판을 만드는 중입니다.', '다른 디자인으로 새 판을 만들었습니다.', '디자인을 바꾸지 못했습니다.'],
+    }[mode];
+    const key = [item.id, mode, ...[paths].flat()].join('\n');
     if (!revertIds.has(key)) revertIds.set(key, uuid());
     const account = owner, signal = controller.signal;
     setBusy(true);
-    status('‘' + label + '’을(를) ' + (applying ? '적용한' : '이전 값으로 되돌린') + ' 새 판을 만드는 중입니다. AI를 쓰지 않습니다.', 'pending');
+    status(doing + ' AI를 쓰지 않습니다.', 'pending');
     try {
       const result = await call({action:'create', requestId:revertIds.get(key), parentId:item.id, [mode]:paths, source:'draft'}, signal);
       if (signal.aborted || owner !== account) return;
       revertIds.delete(key);
       last = result;
-      await load(result.status === 'ready' ? (applying ? '적용한' : '되돌린') + ' 새 판을 만들었습니다. 이전 판과 링크는 그대로 남아 있습니다.' : (result.error || (applying ? '적용하지 못했습니다.' : '되돌리지 못했습니다.')), result.status === 'ready' ? 'done' : 'error');
+      await load(result.status === 'ready' ? did + ' 이전 판과 링크는 그대로 남아 있습니다.' : (result.error || failed), result.status === 'ready' ? 'done' : 'error');
       (root.querySelector('[data-create-result] [data-create-link]') ?? root.querySelector('[data-create-result] h3'))?.focus();
     } catch (error) {
       if (signal.aborted || owner !== account) return;
@@ -322,7 +362,7 @@
   async function refine() {
     if (busy || !owner) return;
     const form = root.querySelector('[data-create-form]');
-    const area = form.elements.brief, kind = form.elements.kind.value, brief = area.value.trim();
+    const area = form.elements.brief, kind = form.elements.kind.value, brief = cleanBrief(area.value);
     if ([...brief].length < 4) { status('다듬을 요청을 4자 이상 적어 주세요.', 'error'); area.focus(); return; }
     const chosen = form.elements.source.value;
     const account = owner, signal = controller.signal;
@@ -334,7 +374,7 @@
     try {
       const result = await call({action:'refine', kind, brief, source:chosen === 'draft' ? 'auto' : chosen}, signal);
       // 늦게 도착한 제안은 버린다: 계정·종류·입력이 바뀌었으면 적용하지 않는다.
-      if (signal.aborted || owner !== account || form.elements.kind.value !== kind || area.value.trim() !== brief) { panel.hidden = true; panel.replaceChildren(); return; }
+      if (signal.aborted || owner !== account || form.elements.kind.value !== kind || cleanBrief(area.value) !== brief) { panel.hidden = true; panel.replaceChildren(); return; }
       paintRefine(panel, result, brief);
     } catch (error) {
       if (signal.aborted || owner !== account) return;
@@ -558,7 +598,7 @@
   function setBusy(on) {
     busy = on;
     root.querySelector('[data-create-form]').setAttribute('aria-busy', String(on));
-    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea), .create-revert, [data-create-apply-all]').forEach(control => { control.disabled = on; });
+    root.querySelectorAll(':is([data-create-form],.create-revise) :is(button,input,select,textarea), .create-revert, [data-create-apply-all], [data-create-restyle]').forEach(control => { control.disabled = on; });
     root.querySelector('.create-revise')?.setAttribute('aria-busy', String(on));
   }
 
@@ -566,7 +606,7 @@
     event.preventDefault();
     if (busy || !owner) return;
     const form = event.currentTarget;
-    const kind = form.elements.kind.value, brief = form.elements.brief.value.trim(), source = form.elements.source.value;
+    const kind = form.elements.kind.value, brief = cleanBrief(form.elements.brief.value), source = form.elements.source.value;
     if ([...brief].length < 4) { status('무엇을 만들지 4자 이상 적어 주세요.', 'error'); form.elements.brief.focus(); return; }
     if (!source) { status('연결된 AI를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.', 'info'); if (!state) void load(); return; }
     requestId ??= uuid();
@@ -608,6 +648,24 @@
     const brief = el('label', '요청 내용');
     const area = el('textarea'); area.name = 'brief'; area.rows = 4; area.maxLength = 2000; area.required = true; area.placeholder = kinds.shop[2];
     brief.append(area);
+    const hintBox = el('div', null, 'create-hints');
+    hintBox.setAttribute('role', 'group'); hintBox.setAttribute('aria-label', '요청에 넣으면 좋은 것');
+    const paintHints = kind => hintBox.replaceChildren(el('span', '적으면 더 정확해져요', 'create-meta'), ...hints[kind].map(name => {
+      const chip = el('button', name, 'create-hint'); chip.type = 'button';
+      chip.addEventListener('click', () => {
+        const mark = name + ': ';
+        let at = ('\n' + area.value).indexOf('\n' + name + ':');
+        if (at < 0) {
+          const next = (area.value.trimEnd() ? area.value.trimEnd() + '\n' : '') + mark;
+          if (next.length > area.maxLength) { area.focus(); return; }
+          area.value = next; at = next.length;
+          area.dispatchEvent(new Event('input', {bubbles:true}));
+        } else { const end = area.value.indexOf('\n', at); at = end < 0 ? area.value.length : end; }
+        area.focus(); area.setSelectionRange(at, at);
+      });
+      return chip;
+    }));
+    paintHints('shop');
     const tools = el('div', null, 'create-brief-tools');
     const refineOpen = button('AI로 요청 다듬기', () => void refine());
     refineOpen.dataset.createRefineOpen = ''; refineOpen.hidden = true;
@@ -637,10 +695,10 @@
     jevActions.append(jevSave, jevRemove);
     jev.append(summary, jevState, jevHelp, keyLabel, jevActions);
     keyInput.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void saveJev('jev-save'); } });
-    form.append(fieldset, brief, tools, refinePanel, source, note, jev, actions);
+    form.append(fieldset, brief, hintBox, tools, refinePanel, source, note, jev, actions);
     form.addEventListener('submit', submit);
     form.addEventListener('change', event => {
-      if (event.target.name === 'kind') { area.placeholder = kinds[event.target.value][2]; requestId = null; refinePanel.hidden = true; refinePanel.replaceChildren(); }
+      if (event.target.name === 'kind') { area.placeholder = kinds[event.target.value][2]; paintHints(event.target.value); requestId = null; refinePanel.hidden = true; refinePanel.replaceChildren(); }
       if (event.target.name === 'source') { requestId = null; if (revise) revise.requestId = null; }
     });
     // 요청을 고치면 예전 입력으로 받은 제안은 닫는다(바꾸기가 새로 적은 내용을 지우지 않도록).
@@ -682,7 +740,7 @@
       const drafts = window.NuriPersonalDrafts, saved = drafts ? drafts.peek(window.NuriPersonalAccount, 'create') : kept;
       kept = null; drafts?.drop('create');
       controller?.abort();
-      clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear();
+      clearInterval(ticker); ticker = null; openFamilies.clear(); openMore.clear(); revertIds.clear();
       controller = new AbortController();
       owner = window.NuriPersonalAccount; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root.replaceChildren(...template());
@@ -693,7 +751,7 @@
     },
     suspend() {
       keep();
-      controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); revertIds.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
+      controller?.abort(); controller = null; clearInterval(ticker); ticker = null; openFamilies.clear(); openMore.clear(); revertIds.clear(); owner = null; state = null; last = null; requestId = null; busy = false; revise = null; undoBrief = null;
       root?.replaceChildren();
     },
   };

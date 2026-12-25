@@ -768,11 +768,14 @@
     // 시범 링크는 누리원 자체 경로(/try/토큰)만 쓴다. 다른 값이면 링크를 그리지 않는다.
     const link = typeof latest.link==='string'&&/^\/try\/[\w-]{16,}$/.test(latest.link)?latest.link:'';
     const expires = link&&latest.expiresAt&&!Number.isNaN(Date.parse(latest.expiresAt))?createWhen.format(new Date(latest.expiresAt)):'';
-    homeCreate.innerHTML = head+'<div class="personal-home-create-card">'+
+    // 표지는 서버가 그린 SVG를 그림 파일로만 보여 준다(스크립트가 실행되지 않는 img).
+    const cover = typeof latest.cover==='string'&&latest.cover.startsWith('<svg ')?'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(latest.cover):'';
+    homeCreate.innerHTML = head+'<div class="personal-home-create-card'+(cover?' has-cover':'')+'">'+
+      (cover?'<img class="personal-home-create-cover" src="'+esc(cover)+'" alt="">':'')+'<div>'+
       '<p class="personal-home-create-title">'+esc(latest.title)+'</p>'+
       '<p class="personal-row-meta">'+esc(latest.kindLabel)+' · '+(link?(expires?'링크 만료 '+esc(expires):'시범 링크 있음'):'시범 링크 꺼짐')+'</p>'+
       (link?'<a class="btn primary" href="'+esc(link)+'" target="_blank" rel="noopener noreferrer" data-home-create-link>시범 링크 열기</a>':'')+
-      '</div>';
+      '</div></div>';
   }
   async function loadHomeCreate() {
     const owner = accountId;

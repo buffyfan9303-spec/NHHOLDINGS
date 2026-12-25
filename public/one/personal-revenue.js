@@ -62,6 +62,9 @@
     return data;
   }
 
+  // 월 선택기를 지원하는 브라우저에서는 형식 안내가 필요 없다. 글자로 적어야 하는 브라우저에서만 보인다.
+  if (period.type === 'month') el('period-hint').hidden = true;
+
   async function load() {
     const account = window.NuriPersonalAccount;
     if (!account || saving) return;

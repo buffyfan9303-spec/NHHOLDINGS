@@ -39,6 +39,33 @@
 .create-submit .btn {min-height:46px;padding-inline:22px}
 .create-form :disabled {cursor:progress}
 
+/* 요청 도우미: 누르면 요청 끝에 이름이 붙는다 */
+.create-hints {display:flex;flex-wrap:wrap;align-items:center;gap:var(--c2);margin-top:-6px;min-width:0}
+.create-hints .create-meta {flex:0 0 auto;margin-inline-end:var(--c1)}
+.create-hint {min-height:44px;padding:0 var(--c3);border:1px dashed var(--line);border-radius:999px;background:transparent;color:var(--ink);font:inherit;font-size:.875rem;cursor:pointer;transition:border-color .16s,background-color .16s}
+.create-hint:hover {border-color:var(--teal);background:var(--teal-soft)}
+.create-hint:focus-visible {outline:2px solid var(--teal);outline-offset:2px}
+
+/* 결과 표지: 목록에서는 왼쪽 작은 그림, 방금 만든 결과에서는 위쪽 큰 그림 */
+.create-cover {min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:var(--inset)}
+.create-cover img {display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+.create-card.is-featured .create-cover {aspect-ratio:8/5}
+.create-card.is-featured .create-cover:is([data-kind=poster],[data-kind=motion]) {display:grid;place-items:center;height:340px;aspect-ratio:auto}
+.create-card.is-featured .create-cover:is([data-kind=poster],[data-kind=motion]) img {width:auto;max-width:100%;object-fit:contain}
+.create-card.has-cover:not(.is-featured) {grid-template-columns:112px minmax(0,1fr);column-gap:var(--c3)}
+.create-card.has-cover:not(.is-featured) .create-card-head {align-content:center}
+.create-card.has-cover:not(.is-featured) > :not(.create-cover,.create-card-head) {grid-column:1/-1}
+.create-card:not(.is-featured) .create-cover {width:112px;height:70px}
+.create-card:not(.is-featured) .create-cover img {object-fit:contain}
+.create-more > summary {display:inline-flex;align-items:center;gap:6px;min-height:44px;padding-inline:var(--c1);color:var(--muted);font-size:.9rem;font-weight:600;cursor:pointer;list-style:none}
+.create-more > summary::-webkit-details-marker {display:none}
+.create-more > summary::after {content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.7px 1.7px 0;transform:rotate(45deg) translate(-2px,-2px)}
+.create-more[open] > summary::after {transform:rotate(-135deg) translate(-2px,-2px)}
+.create-more > summary:focus-visible {outline:2px solid var(--teal);outline-offset:2px;border-radius:8px}
+.create-more > .create-meta {margin-top:var(--c2)}
+.create-card:not(.is-featured) {gap:var(--c2)}
+.create-more {margin-top:calc(-1 * var(--c1))}
+
 /* 상태 문장(role=status)과 진행 표시 */
 .create-status:empty {display:none}
 .create-status {margin:0;padding:10px var(--c3);border-radius:9px;border:1px solid var(--line);line-height:1.55;overflow-wrap:anywhere}

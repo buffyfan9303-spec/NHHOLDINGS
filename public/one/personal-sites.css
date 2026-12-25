@@ -130,3 +130,9 @@
 @media(forced-colors:active) {
  .personal-site-tabs a:active,:is(.personal-site-guide-steps,.personal-guide) summary:active {opacity:1}
 }
+/* 넓은 화면: 웹사이트·수익원 줄의 버튼을 메일·SNS 목록처럼 오른쪽에 두어 한 화면에 더 많이 보인다. */
+@media(min-width:861px) {
+ .personal-site-row:has(> .personal-site-actions) {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:20px;align-items:center}
+ .personal-site-row:has(> .personal-site-actions) > :not(.personal-site-actions) {grid-column:1}
+ .personal-site-row > .personal-site-actions.personal-site-actions {grid-column:2;grid-row:1 / span 4;margin:0;justify-content:flex-end}
+}

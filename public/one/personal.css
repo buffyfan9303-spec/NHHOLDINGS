@@ -363,13 +363,16 @@ h2 {font-size:17px}
 #personal-search-memory .personal-link{display:inline-block;padding-block:10px 2px;white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
 /* 오늘 화면의 '최근 만든 결과'. 도착 모션은 personal.js의 arrive()(200ms, 모션 감소 시 끔)만 쓴다. */
 .personal-home-create[hidden]{display:none}
-.personal-home-create-card{display:grid;justify-items:start;gap:4px;margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--inset);min-width:0}
+.personal-home-create-card>div{display:grid;justify-items:start;gap:4px;min-width:0}
+.personal-home-create-card.has-cover{display:grid;grid-template-columns:minmax(0,152px) minmax(0,1fr);align-items:center;gap:14px}
+.personal-home-create-cover{display:block;width:100%;aspect-ratio:8/5;object-fit:contain;border-radius:6px}
+.personal-home-create-card{margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--inset);min-width:0}
 .personal-home-create-title{margin:0;max-width:100%;font-size:15px;font-weight:620;word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
 .personal-home-create-card .personal-row-meta{margin:0;overflow-wrap:anywhere}
 .personal-home-create-card .btn{margin-top:4px;max-width:100%}
 .personal-home-create-empty{display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;margin-top:4px;word-break:keep-all;overflow-wrap:anywhere}
 .personal-home-create-empty .personal-link{font-size:14px}
-@media(max-width:680px){.personal-home-create-card{padding:9px 10px}}
+@media(max-width:680px){.personal-home-create-card{padding:9px 10px}.personal-home-create-card.has-cover{grid-template-columns:minmax(0,108px) minmax(0,1fr);gap:10px}}
 /* 휴대폰: 목록을 불러오는 동안 자리를 잡아 두어 아래 버튼이 갑자기 밀리지 않게 한다. 불러오기가 끝나면(빈 목록·실패 포함) 바로 원래 높이로 돌아간다.
    그동안 비어 있는 계정 칸은 제목만 있으므로 숨기고, 내용이 도착할 때 함께 보인다. */
 @media(max-width:680px) {
@@ -401,3 +404,9 @@ h2 {font-size:17px}
   .personal-context:has(a:nth-child(4)) a::after{inset-inline:6px}
   .personal-links-sheet>.personal-section-head{margin-block-start:0}
 }
+/* 펼치기 표시: 화면마다 달랐던 브라우저 기본 삼각형 대신 일정 화면과 같은 꺾쇠 하나로 맞춘다. */
+:is(.create-jev,.auto-channel-setup,.auto-advanced,.personal-file-setup,.personal-ai-guide,.personal-guide details,.personal-site-guide-steps details,#workbench details)>summary{list-style:none}
+:is(.create-jev,.auto-channel-setup,.auto-advanced,.personal-file-setup,.personal-ai-guide,.personal-guide details,.personal-site-guide-steps details,#workbench details)>summary::-webkit-details-marker{display:none}
+:is(.create-jev,.auto-channel-setup,.auto-advanced,.personal-file-setup,.personal-ai-guide,.personal-guide details,.personal-site-guide-steps details,#workbench details)>summary::before{content:"";display:inline-block;flex:none;width:6px;height:6px;margin-inline:1px 9px;vertical-align:.14em;border-inline-end:1.5px solid currentColor;border-block-end:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .16s ease}
+:is(.create-jev,.auto-channel-setup,.auto-advanced,.personal-file-setup,.personal-ai-guide,.personal-guide details,.personal-site-guide-steps details,#workbench details)[open]>summary::before{transform:rotate(45deg)}
+@media(prefers-reduced-motion:reduce){:is(.create-jev,.auto-channel-setup,.auto-advanced,.personal-file-setup,.personal-ai-guide,.personal-guide details,.personal-site-guide-steps details,#workbench details)>summary::before{transition:none}}

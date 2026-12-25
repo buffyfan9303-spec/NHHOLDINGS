@@ -31,6 +31,9 @@ engines(async (browser:Browser,engine:string) => {
     const card = (n:number) => page.locator('[data-create-id="'+id(n)+'"]');
     const button = (n:number,name:string) => card(n).getByRole('button',{name,exact:true});
     await button(1,'PNG 저장').waitFor();
+    // 목록 카드의 링크·파일 관리는 접혀 있다. 포스터 그림 저장은 밖에 있다.
+    assert.equal(await button(2,'HTML 저장').isVisible(),false);
+    for (const n of [1,2]) await card(n).getByText('링크·파일 관리').click();
     assert.equal(await button(2,'PNG 저장').count(),0,'그림은 포스터만');
     for (const node of await card(1).locator('.create-actions .btn').all()) {const box = await node.boundingBox();assert.ok(box.height>43.9&&box.width>43.9);}
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth),0,engine+' '+width);

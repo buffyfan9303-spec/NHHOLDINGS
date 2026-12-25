@@ -25,6 +25,7 @@ function creation(id,status,extra={}){
  const now=Date.now();
  return {id,kind:'shop',kindLabel:'쇼핑몰',title:longTitle,brief:'b',source:'draft',status,checks:[],rounds:0,error:status==='failed'?'만들지 못했습니다.':'',
   link:status==='ready'?'/try/'+'a'.repeat(32):null,expiresAt:status==='ready'?new Date(Date.UTC(2026,11,16,6,0)).toISOString():null,
+  cover:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400"><rect width="640" height="400" fill="#c2410c"/></svg>',
   imagePrompt:'',videoPrompt:'',createdAt:new Date(now-1000).toISOString(),updatedAt:new Date(now).toISOString(),version:2,...extra};
 }
 
@@ -85,6 +86,9 @@ async function scenario(browser,name,width,colorScheme){
   assert.equal(await box.locator('.personal-home-create-title').textContent(),longTitle,'latest ready result, not the failed one');
   const meta=await box.locator('.personal-row-meta').textContent();
   assert.match(meta,/^쇼핑몰 · 링크 만료 12월 16일/);
+  const cover=box.locator('img.personal-home-create-cover');
+  assert.match(await cover.getAttribute('src'),/^data:image\/svg\+xml/);
+  assert.ok(await cover.evaluate(async i=>{await i.decode();return i.naturalWidth>0;}),'cover image renders');
   const trial=box.getByRole('link',{name:'시범 링크 열기'});
   assert.equal(await trial.getAttribute('href'),'/try/'+'a'.repeat(32));
   assert.equal(await trial.getAttribute('target'),'_blank');

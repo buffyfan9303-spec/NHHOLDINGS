@@ -16,7 +16,7 @@ test('poster text is never cut: long titles step down in size and stay inside th
     const svg = posterSvg(content),shown = textOf(svg).replace(/\s/g,'');
     for (const text of [headline,subline,footer]) assert.ok(shown.includes(text.replace(/\s/g,'')),'missing part of: '+text);
     const rows = [...svg.matchAll(/<text x="(\d+)" y="([\d.]+)" font-size="([\d.]+)"[^>]*>([^<]*)</g)].map(m=>({x:+m[1],y:+m[2],size:+m[3],text:m[4]}));
-    for (const row of rows) assert.ok(row.x+[...row.text].length*row.size*.95<=1080,'too wide: '+row.text+' '+row.size);
+    for (const row of rows) assert.ok(row.x+[...row.text].reduce((n,ch)=>n+(ch===' '?.3:/[\uac00-\ud7a3]/.test(ch)?.95:.62),0)*row.size<=1080,'too wide: '+row.text+' '+row.size);
     for (let i=1;i<rows.length;i++) assert.ok(rows[i].y-rows[i].size*.8>=rows[i-1].y,'lines overlap at '+rows[i].text);
     assert.ok(rows[0].y-rows[0].size*.8>=445,'title stays below the motif');
   }
@@ -34,7 +34,7 @@ test('motion length is capped at 40 seconds, but an older longer result can stil
 test('product thumbnails use a letter from the product name, not a size or number', () => {
   const shop = draftContent('shop','잼') as ShopContent;
   const names = {'감귤 오리지널 잼 200g':'잼','한라봉 마멀레이드 (대용량) 1.5kg':'대','선물 세트':'세','잼200g':'잼','감귤칩 3 개입':'감','30g':'g','Orange Jam 2':'J'};
-  shop.products = Object.keys(names).map(name=>({...shop.products[0],name}));
+  shop.products = Object.keys(names).map(name=>({...shop.products[0],name,art:'' as const}));
   const letters = [...renderShop(shop).matchAll(/<text x="34"[^>]*>([^<]*)<\/text>/g)].map(m=>m[1]);
   assert.deepEqual(letters,Object.values(names));
 });

@@ -89,6 +89,17 @@ async function scenario(browser:Browser, name:string, width:number, scheme:'ligh
         await page.locator('.done[role=status]').waitFor();
         assert.equal(await page.locator('input[type=password],[autocomplete^=cc-]').count(),0);
         await page.locator('[data-close]').click();
+        // 상품 자세히 보기: 그림·설명이 채워지고, 여기서 담아도 장바구니에 들어간다.
+        await page.locator('[data-view]').nth(1).click();
+        const view = page.locator('dialog[data-nuri=product]');
+        assert.equal(await view.locator('h2').textContent(),await page.locator('.card h3').nth(1).textContent());
+        assert.equal(await view.locator('svg').count(),1);
+        await view.locator('[data-view-add]').click();
+        await view.locator('[data-view-close]').click();
+        assert.equal(await page.locator('[data-nuri=cart-count]').textContent(),'1','a finished trial order empties the cart first');
+        await page.locator('[data-sort]').selectOption('low');
+        const prices = await page.locator('.card').evaluateAll(nodes=>nodes.map(n=>Number((n as HTMLElement).dataset.price)));
+        assert.deepEqual(prices,[...prices].sort((a,b)=>a-b));
       }
       if (k==='landing') {
         assert.ok(await page.locator('[data-nuri=hero]').isVisible());
@@ -107,12 +118,18 @@ async function scenario(browser:Browser, name:string, width:number, scheme:'ligh
         await page.locator('#q').fill('없는검색어zz');
         assert.ok(await page.locator('[role=tabpanel]:not([hidden]) .empty').isVisible());
         await page.locator('#q').fill('');
+        const mark = page.locator('#t0 .mark').first();
+        await mark.click();
+        assert.equal(await mark.getAttribute('aria-pressed'),'true');
+        assert.equal(await page.locator('[data-tally] b').textContent(),'1개');
+        await page.locator('[data-open-form]').click();
         const form = page.locator('[data-nuri=app-form]');
         await form.getByRole('button').click();
         assert.match(await form.locator('.status').textContent()??'',/입력해 주세요/);
         await form.locator('input,select').first().fill('토요일 요가 메모');
         await form.getByRole('button').click();
         assert.match(await form.locator('.status').textContent()??'',/추가했습니다/);
+        assert.equal(await page.locator('[data-add-sheet]').evaluate((d:HTMLDialogElement)=>d.open),false,'the form closes after adding');
         assert.equal(await page.locator('#t0 li.new strong').textContent(),'토요일 요가 메모');
       }
       if (k==='poster') {
@@ -140,6 +157,15 @@ async function scenario(browser:Browser, name:string, width:number, scheme:'ligh
           assert.match(await where.textContent()??'',/^1 \//);
         }
         assert.ok((await page.locator('[data-nuri=video-prompt]').textContent())!.length>20);
+        // 영상 파일: 브라우저가 녹화를 지원하면 실제로 재생되는 파일이 나와야 한다. 지원하지 않으면 버튼이 없다.
+        if (!reduced && width===1440 && await page.locator('[data-save]').isVisible()) {
+          const [file] = await Promise.all([page.waitForEvent('download',{timeout:30000}),page.locator('[data-save]').click()]);
+          assert.match(file.suggestedFilename(),/^motion\.(mp4|webm)$/);
+          const bytes = fs.readFileSync(await file.path());
+          assert.ok(bytes.length>20_000,'video has frames: '+bytes.length);
+          assert.match(await page.locator('[data-said]').textContent()??'',/영상을 저장했습니다/);
+          report.push(`${file.suggestedFilename()} ${bytes.length}B`);
+        }
       }
       if (shots && !reduced) {
         await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));

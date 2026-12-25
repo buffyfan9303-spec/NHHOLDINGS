@@ -150,9 +150,13 @@ async function scenario(page,tag,width,reduced){
  // 펼치기는 목록을 다시 그리지 않는다(같은 버튼 노드가 남아 초점이 사라지지 않는다).
  assert.equal(await toggleNode.evaluate(n=>n.isConnected),true);
  // 다시 그려도(다른 카드의 링크 끄기) 펼친 상태가 남는다.
- await list.locator('[data-create-id="'+SOLO+'"]').getByRole('button',{name:'링크 끄기'}).click();
+ const solo=list.locator('[data-create-id="'+SOLO+'"]');
+ assert.equal(await solo.getByRole('button',{name:'링크 끄기'}).isVisible(),false,'link and file actions start folded in the list');
+ await solo.getByText('링크·파일 관리').click();
+ await solo.getByRole('button',{name:'링크 끄기'}).click();
  await page.getByText('시범 링크를 껐습니다.').waitFor();
  assert.equal(await list.getByRole('button',{name:'이전 판 2개'}).getAttribute('aria-expanded'),'true','expanded family survives repaint');
+ assert.equal(await solo.locator('.create-more').evaluate(d=>d.open),true,'the fold stays open after repaint');
  assert.equal(await region.isVisible(),true);
  await noOverflow(page,'family open '+tag);
  if(shots)await settle(page),await page.screenshot({path:shots+'/create-layout-family-'+tag+'.png',fullPage:true});
