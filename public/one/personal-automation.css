@@ -44,6 +44,9 @@
   font-size:13px;
   line-height:1.45;
 }
+.auto-row-actions {
+  gap:8px;
+}
 .auto-list {
   margin-top:12px;
 }

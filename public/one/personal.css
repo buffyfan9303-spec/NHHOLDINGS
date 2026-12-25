@@ -40,7 +40,7 @@ button:disabled {opacity:.55;cursor:default}
 .personal-skip:focus {transform:none}
 .personal-top {
   display:flex;justify-content:space-between;align-items:center;gap:12px 24px;
-  min-height:60px;padding:7px clamp(16px,4vw,58px);border-bottom:1px solid var(--line);
+  min-height:60px;padding:7px max(clamp(16px,4vw,54px),calc((100% - 1370px) / 2 + 54px));border-bottom:1px solid var(--line);
   background:var(--surface);
 }
 .personal-brand {align-self:center;flex:none;display:inline-flex;align-items:center;min-height:44px}
@@ -97,15 +97,16 @@ html:has(#personal-menu[open]) {overflow:hidden}
 }
 .personal-nav a:hover {color:var(--ink)}
 .personal-context {
-  display:flex;flex-wrap:wrap;gap:0 clamp(9px,2vw,22px);
+  display:flex;flex-wrap:wrap;gap:0 clamp(20px,2vw,24px);
   margin-bottom:15px;border-block-end:1px solid var(--line);
 }
 .personal-context a {
-  display:inline-flex;align-items:center;min-inline-size:44px;min-block-size:44px;padding-inline:3px;
-  border-block-end:2px solid transparent;color:var(--muted);text-decoration:none;white-space:nowrap;
+  display:inline-flex;align-items:center;position:relative;min-inline-size:44px;min-block-size:44px;padding-inline:10px;margin-inline:-10px;
+  color:var(--muted);text-decoration:none;white-space:nowrap;
   font-size:13px;font-weight:600;
 }
-.personal-context a[aria-current=page] {color:var(--teal);border-block-end-color:currentColor}
+.personal-context a[aria-current=page] {color:var(--teal)}
+.personal-context a[aria-current=page]::after {content:"";position:absolute;inset:auto 10px 0;border-block-end:2px solid}
 .personal-context a:hover {color:var(--ink)}
 .personal-main {min-width:0}
 .personal-title {display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:22px}
@@ -120,10 +121,9 @@ h1,h2 {margin:0;font-weight:680;line-height:1.28;letter-spacing:-.025em}
 h2 {font-size:17px}
 .personal-home {display:grid;grid-template-areas:'today quick' 'today links';grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);grid-template-rows:min-content 1fr;align-items:start;align-content:start;gap:16px}
 .personal-quick-sheet {grid-area:quick;display:flex;flex-direction:column}
-.personal-quick-sheet .personal-planning-actions {order:-1}
+.personal-quick-sheet .personal-planning-actions {margin-top:8px}
 .personal-today-sheet {grid-area:today}
 .personal-links-sheet {grid-area:links}
-.personal-items {max-width:880px}
 .personal-sheet {min-width:0;padding:clamp(15px,2.1vw,24px);border:1px solid var(--line);border-radius:11px;background:var(--surface)}
 .personal-section-head {display:flex;justify-content:space-between;align-items:center;gap:8px 16px;flex-wrap:wrap}
 .personal-section-break {margin-top:17px;padding-top:12px;border-top:1px solid var(--line)}
@@ -261,9 +261,7 @@ h2 {font-size:17px}
     content:"";position:absolute;top:-1px;inset-inline:calc(50% - 9px);height:2px;background:currentColor;
   }
   .personal-home {grid-template-areas:'quick' 'today' 'shortcuts' 'links';grid-template-columns:minmax(0,1fr);grid-template-rows:auto;gap:9px}
-  .personal-home :is(.personal-today-sheet,.personal-links-sheet) {
-    padding:3px var(--personal-panel-pad) 7px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;
-  }
+  .personal-home :is(.personal-today-sheet,.personal-links-sheet) {padding-block:6px 8px}
   /* 휴대폰: 빠른 기록 입력칸을 맨 위에 두고, 이동 링크 세 개는 목록 아래로 내린다. */
   .personal-quick-sheet {display:contents}
   .personal-quick-entry {grid-area:quick;min-width:0;padding:8px var(--personal-panel-pad) 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
@@ -287,7 +285,7 @@ h2 {font-size:17px}
   }
   #personal-list .personal-row:has(.personal-checkbox) {grid-template-columns:auto minmax(0,1fr)}
   #personal-list .personal-row:has(.personal-checkbox) .personal-row-actions {
-    grid-column:2;justify-content:flex-start;column-gap:4px;
+    grid-column:2;justify-content:flex-start;column-gap:4px;margin-inline:-10px 0;
   }
   #personal-list .personal-row-text strong {display:block;word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty}
 
@@ -327,9 +325,20 @@ h2 {font-size:17px}
 .personal-week-tools .personal-planning-actions{margin-block-start:2px}
 .personal-week-tools .personal-hint{margin:6px 0 4px;color:var(--muted);font-size:12px}
 @media(prefers-reduced-motion:reduce){.personal-week-tools summary::before{transition:none}}
-#personal-search-form{max-width:560px;margin-bottom:8px}
+#personal-search-form{margin-bottom:8px}
+@media(min-width:351px){
+#personal-search-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+#personal-search-form>:is([for="personal-search"],#personal-search){grid-column:1/-1}
+#personal-search-form>[for="personal-search"]{grid-row:1}
+#personal-search-form>#personal-search{grid-row:2}
+#personal-search-form>[for$="-kind"]{grid-area:3/1}
+#personal-search-form>#personal-search-kind{grid-area:4/1}
+#personal-search-form>[for$="-project"]{grid-area:3/2}
+#personal-search-form>#personal-search-project{grid-area:4/2}
+}
+@media(max-width:350px){.personal-week-days{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:401px){
-  .personal-week-days{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .personal-week-days{gap:2px}
   .personal-week-head .personal-planning-actions{flex:1 1 100%}
   .personal-week-head .personal-planning-actions .btn{flex:1 1 0;min-width:0;padding-inline:6px}
 }
@@ -364,4 +373,27 @@ h2 {font-size:17px}
   :is(#personal-mail-root,#personal-social-root) .personal-automation[aria-busy="true"]:has([data-auto-items]:empty) .auto-work {min-height:320px}
   :is(#personal-mail-root,#personal-social-root) .personal-automation[aria-busy="true"] .auto-connections:has([data-auto-accounts]:empty) {visibility:hidden;min-height:170px}
   #personal-resume[data-loading][hidden] {display:block!important;visibility:hidden;min-height:150px}
+}
+/* 정렬: 글자·표시가 제목과 같은 세로선에서 시작하고 끝나게 한다. 누르는 영역 44px는 그대로다. */
+.personal-row>.personal-checkbox{margin-inline:-12px -8px}
+#personal-list .personal-row-actions{flex:none;flex-wrap:nowrap;margin-inline-end:-10px}
+.personal-account>button:last-child{margin-inline-end:-10px}
+.personal-links-sheet>.personal-section-head{margin-block-start:-9px}
+.personal-home .personal-planning-actions{column-gap:16px;row-gap:0}
+.personal-row-meta:not(.inbox-meta)>:is(.personal-late,span:not(.personal-time)):not(:first-child){margin-inline-start:5px}
+.personal-row{padding-block-end:10px}
+.personal-row:last-child{padding-block-end:4px}
+.personal-plan-results li{padding-block:3px 6px}
+.personal-plan-results .personal-record-open+small{margin-block-start:-8px;pointer-events:none}
+#personal-menu-links a{margin-inline:-8px}
+@media(max-width:680px){
+  .personal-account>button:last-child{margin-inline-end:-6px}
+  .personal-row{padding-block-end:8px}
+  #personal-list .personal-row:not(:has(.personal-checkbox))>.personal-row-actions{margin-block-start:-6px}
+  .personal-row>.personal-checkbox{margin-inline-end:-5px}
+  /* 네 칸짜리 보기 줄도 360px에서 한 줄에 놓는다. */
+  .personal-context:has(a:nth-child(4)){column-gap:12px}
+  .personal-context:has(a:nth-child(4)) a{padding-inline:6px;margin-inline:-6px}
+  .personal-context:has(a:nth-child(4)) a::after{inset-inline:6px}
+  .personal-links-sheet>.personal-section-head{margin-block-start:0}
 }
