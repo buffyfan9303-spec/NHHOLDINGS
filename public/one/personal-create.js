@@ -59,8 +59,8 @@
   const object = word => { const code = word.charCodeAt(word.length - 1) - 0xac00; return word + (code >= 0 && code <= 11171 && code % 28 ? '을' : '를'); };
   const when = new Intl.DateTimeFormat('ko-KR', {timeZone:'Asia/Seoul', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
 
-  async function call(body, signal) {
-    const r = await fetch(api, {method:body ? 'POST' : 'GET', cache:'no-store', signal,
+  async function call(body, signal, query = '') {
+    const r = await fetch(api + query, {method:body ? 'POST' : 'GET', cache:'no-store', signal,
       headers:{'X-Personal-Account':owner, ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
     const data = await r.json().catch(() => null);
     if (!r.ok || !data) throw Object.assign(Error(typeof data?.error === 'string' && data.error.length < 400 ? data.error : '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.'), {status:r.status});
@@ -129,6 +129,9 @@
         actions.append(open, share, button('링크 끄기', () => change(item, 'unshare', '시범 링크를 껐습니다.')));
         expiry = el('p', '링크 만료: ' + when.format(new Date(item.expiresAt)) + ' · 링크를 아는 사람은 로그인 없이 볼 수 있습니다.', 'create-meta create-expiry');
       } else actions.append(button('시범 링크 만들기', () => change(item, 'share', '새 시범 링크를 만들었습니다.')));
+      // 가져가기: 링크가 꺼져 있어도 쓸 수 있다. 포스터는 바로 올릴 수 있는 그림 파일을 먼저 둔다.
+      if (item.kind === 'poster') actions.append(button('PNG 저장', event => void take(item, 'png', event.currentTarget)));
+      actions.append(button('HTML 저장', event => void take(item, 'html', event.currentTarget)));
       if (item.revisable && state?.providers?.length) {
         const open = revise?.id === item.id;
         const toggle = button(open ? '고쳐 만들기 닫기' : '고쳐 만들기', () => {
@@ -478,6 +481,50 @@
     } catch (error) {
       if (!signal.aborted) status(error.message, 'error');
     } finally { if (!signal.aborted) setBusy(false); }
+  }
+
+  // 저장된 결과를 파일로 가져간다. 결과 HTML은 이 화면에 그리거나 실행하지 않고 파일로만 저장한다.
+  async function take(item, type, control) {
+    if (busy || !controller) return;
+    const signal = controller.signal, account = owner;
+    setBusy(true);
+    status('파일을 준비하고 있습니다.', 'info');
+    try {
+      const made = await call(null, signal, '?export=' + encodeURIComponent(item.id));
+      const file = type === 'png' ? await posterPng(made.html) : new Blob([made.html], {type:'text/html;charset=utf-8'});
+      if (signal.aborted || owner !== account) return;
+      const name = (made.title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 60).replace(/[\uD800-\uDBFF]$/, '').trim() || '만든 결과') + '.' + type;
+      const href = URL.createObjectURL(file), link = el('a');
+      link.href = href; link.download = name;
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      status('‘' + name + '’ 파일을 내려받았습니다.', 'info');
+      // 목록 아래쪽 카드에서는 위의 안내가 보이지 않으므로 누른 버튼에도 잠깐 알린다(링크 복사와 같은 방식).
+      const label = type.toUpperCase() + ' 저장';
+      control.textContent = '저장했습니다';
+      setTimeout(() => { control.textContent = label; }, 1400);
+    } catch (error) {
+      if (!signal.aborted) status(error.message, 'error');
+    } finally { if (!signal.aborted) setBusy(false); }
+  }
+
+  // 포스터 SVG를 원래 크기(1080×1350) 그림으로 바꾼다. 이미지로 불러온 SVG 안의 스크립트는 실행되지 않는다.
+  async function posterPng(html) {
+    const failed = () => Error('그림으로 바꾸지 못했습니다. HTML로 저장해 주세요.');
+    const svg = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-nuri=poster] svg');
+    const [, , width, height] = (svg?.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+    if (!(width > 0 && height > 0 && width <= 4096 && height <= 4096)) throw failed();
+    svg.setAttribute('width', width); svg.setAttribute('height', height);
+    const image = new Image();
+    // 화면 보안 정책이 그림에 data:만 허용하므로 blob: 주소를 쓰지 않는다.
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await image.decode().catch(() => { throw failed(); });
+    const canvas = el('canvas');
+    canvas.width = width; canvas.height = height;
+    canvas.getContext('2d').drawImage(image, 0, 0, width, height);
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!png) throw failed();
+    return png;
   }
 
   // Jev(TypeSafe) 검수 연결. 키는 저장 후 다시 보여 주지 않고, 화면에는 연결 여부만 남긴다.

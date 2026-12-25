@@ -28,4 +28,5 @@ export function personalWorkspace(ownerId: string): {
   create(draft: PersonalDraft, id?: string): Promise<PersonalItem | null>;
   update(previous: PersonalItem, draft: PersonalDraft): Promise<PersonalItem | null>;
   remove(id: string, version: number): Promise<boolean>;
+  restore(id: string, saved: Omit<PersonalItem, 'id'>): Promise<PersonalItem | null>;
 };

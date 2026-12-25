@@ -156,6 +156,9 @@ h2 {font-size:17px}
 }
 .personal-checkbox span {display:grid;place-items:center;width:19px;height:19px;border:1px solid var(--muted);border-radius:5px}
 .personal-checkbox[aria-pressed=true] span {border-color:var(--teal);background:var(--teal-soft)}
+#personal-list li.personal-row.is-removed {display:flex;align-items:center;color:var(--muted)}
+.is-removed :is(.personal-row-text,.personal-row-actions) {padding-top:0;overflow-wrap:anywhere}
+.is-removed .personal-action {color:var(--teal);font-weight:550}
 .is-done .personal-row-text strong {text-decoration:line-through;color:var(--muted)}
 .personal-quick,.personal-form {display:grid;gap:8px;margin-top:13px}
 .personal-form {margin-top:0}
@@ -390,6 +393,7 @@ h2 {font-size:17px}
   .personal-account>button:last-child{margin-inline-end:-6px}
   .personal-row{padding-block-end:8px}
   #personal-list .personal-row:not(:has(.personal-checkbox))>.personal-row-actions{margin-block-start:-6px}
+  #personal-list .personal-row.is-removed>.personal-row-actions{margin:0 -6px 0 0}
   .personal-row>.personal-checkbox{margin-inline-end:-5px}
   /* 네 칸짜리 보기 줄도 360px에서 한 줄에 놓는다. */
   .personal-context:has(a:nth-child(4)){column-gap:12px}

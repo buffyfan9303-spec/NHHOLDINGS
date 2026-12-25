@@ -4,7 +4,7 @@ import {pool} from '@/server/postgres.cjs';
 import {accessStatus, canUsePersonalWorkspace, identity} from './auth';
 import {canRunPersonalAutomation} from './personal-automation-access';
 import {calendarConnectionStatus, googleConnectorApp, oauthSession, holdMailRuleRetry, registerMailRuleEvent, relatedMailEvent, retryMailRuleEvents} from './personal-connectors';
-import {clip, evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, removeAccount, ruleEventKey, upsertAccount,
+import {clip, evaluateRule, maskEmail, dmarcFailed, mergeInboxes, noticeKind, publicAccount, senderAddress, removeAccount, ruleEventKey, upsertAccount,
   type AccountPage, type CalendarRule, type InboxMessage, type MailAccount} from './personal-mail-accounts';
 import {hash, MarketError, marketOrigin, seal, unseal} from './security';
 
@@ -292,7 +292,7 @@ function reviewEvent(value: unknown) {
 
 export async function inboxAccounts(owner: string) {
   const [registry, calendar, configured, reviews] = await Promise.all([readRegistry(owner), calendarConnectionStatus(owner), googleConnectorApp(owner),
-    pool().query<{data: Record<string, unknown>}>("SELECT data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 " +
+    pool().query<{data: Record<string, unknown>}>("SELECT data FROM nh_documents WHERE workspace='live' AND kind=$1 AND id LIKE $2||':%' AND data->>'ownerId'=$2 AND data->>'resolvedAt' IS NULL " +
       'ORDER BY updated DESC,id LIMIT 20', [reviewKind, owner])]);
   const accounts = registry.accounts ?? [];
   return {
@@ -358,7 +358,8 @@ export async function inboxMessages(owner: string, input: {accountId?: string | 
   const view = await inboxAccounts(owner);
   return {
     accounts: view.accounts,
-    messages: merged.items.map(({key, id, accountId, from, subject, date, link, snippet}) => ({key, id, accountId, from: from.slice(0, 300), subject, date, link, snippet: snippet ?? ''})),
+    // address는 답장 초안의 받는 사람 칸에만 쓴다. 주소가 하나로 분명하지 않거나 발신 인증에 실패한 메일은 비워 두어 사용자가 직접 적게 한다.
+    messages: merged.items.map(({key, id, accountId, from, subject, date, link, snippet, dmarcFailed}) => ({key, id, accountId, from: from.slice(0, 300), address: dmarcFailed ? null : senderAddress(from), subject, date, link, snippet: snippet ?? ''})),
     nextCursor: Object.keys(merged.cursors).length ? Buffer.from(JSON.stringify(merged.cursors)).toString('base64url') : null,
     errors: merged.problems,
     calendarConnected: calendar.connected, calendarExpired: calendar.expired,
@@ -399,6 +400,13 @@ function ruleInput(input: Record<string, unknown>, prior?: StoredRule): StoredRu
 
 export async function changeInbox(owner: string, input: Record<string, unknown>) {
   const accountId = typeof input.accountId === 'string' && /^g[a-f0-9]{24}$/.test(input.accountId) ? input.accountId : '';
+  if (input.action === 'resolve-review') {
+    // 기록을 지우면 같은 메일을 다시 판정해 자동 등록할 수 있다. 확인한 시각만 남기고 목록에서 뺀다.
+    const done = await pool().query("UPDATE nh_documents SET data=jsonb_build_object('resolvedAt',$4::text)||data WHERE " + scope + ' RETURNING id',
+      [reviewKind, owner + ':' + ('mail-rule:' + accountId + ':' + String(input.messageId ?? '')).slice(0, 64), owner, new Date().toISOString()]);
+    if (!done.rows.length) throw new MarketError('확인할 메일을 찾을 수 없습니다. 다시 조회해 주세요.', 404);
+    return {ok: true, ...(await inboxAccounts(owner))};
+  }
   if (input.action !== 'disconnect' && input.action !== 'save-rule') throw new MarketError('지원하는 작업을 선택해 주세요.');
   if (!accountId) throw new MarketError('Gmail 계정을 선택해 주세요.');
   if (input.action === 'save-rule' && input.enabled === true) {

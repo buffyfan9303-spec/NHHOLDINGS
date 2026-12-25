@@ -19,7 +19,11 @@
 .inbox-errors {margin:10px 0 0;padding:0;list-style:none;color:var(--danger);font-size:13px;overflow-wrap:anywhere}
 .inbox-errors:empty {display:none}
 .inbox-list {margin-top:12px}
-.inbox-row {align-items:center;gap:8px 16px}
+.inbox-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px}
+.inbox-row .personal-row-actions {gap:6px}
+.inbox-work {grid-column:1 / -1;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.inbox-work[hidden] {display:none}
+.inbox-work .btn {min-height:44px;font-size:13px}
 .inbox-row .personal-row-text {padding-top:0;min-width:0}
 .inbox-subject {display:block;overflow-wrap:anywhere;line-height:1.45}
 .inbox-meta {display:flex;flex-wrap:wrap;gap:2px 10px;min-width:0}
@@ -55,12 +59,13 @@
   @keyframes inbox-in {from {opacity:0;transform:translateY(3px)}}
 }
 @media (max-width:520px) {
-  .inbox-row {align-items:stretch;flex-direction:column}
-  .inbox-row .personal-row-actions {justify-content:flex-start}
+  .inbox-row {grid-template-columns:minmax(0,1fr)}
+  :is(.inbox-row .personal-row-actions,.inbox-work) {justify-content:flex-start}
 }
 .inbox-reviews ul {margin:10px 0 0;padding:0;list-style:none;display:grid;gap:8px}
 .inbox-reviews li {display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
 .inbox-reviews small {color:var(--muted)}
+.inbox-review-actions {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:4px}
 /* 메일 화면: 받은 메일 · 보낼 메일 · 자동 등록 · 계정 가운데 고른 보기만 보인다. 초안 창은 보낼 메일, 연결 창은 계정 보기에서만 열린다. */
 .personal-mail-tabs {margin-bottom:14px}
 .personal-mail-tabs .btn {white-space:nowrap}
